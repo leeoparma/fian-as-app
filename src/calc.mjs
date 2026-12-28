@@ -1878,7 +1878,7 @@ export function periodosSuper(s){
 export function resumoSuper(s){
   const p=periodosSuper(s),com=p.filter(x=>x.rend!=null),soma=k=>p.reduce((a,x)=>a+(x[k]!=null?_ct(x[k]):0),0)/100;
   return {saldo:saldoSuper(s),periodos:p,semRend:p.length-com.length,desde:com.length?com[0].de:null,
-    rend:com.length?soma("rend"):null,contrib:soma("contrib"),descontos:soma("descontos"),
+    rend:com.length?soma("rend"):null,contrib:p.some(x=>x.contrib!=null)?soma("contrib"):null,descontos:p.some(x=>x.descontos!=null)?soma("descontos"):null,
     semDescontos:com.some(x=>x.fonte==="calculado"&&x.descontos==null),
     pct:com.length&&com.every(x=>x.pct!=null)?(com.reduce((a,x)=>a*(1+x.pct/100),1)-1)*100:null};
 }
@@ -1889,13 +1889,22 @@ export function resumoSuper(s){
 // mudou e não foi saque é contribuição. O dividendo anual cai no BANCO: é uma
 // receita comum marcada com `superId`, e os totais saem dela (nada em dobro,
 // e apagar o lançamento corrige o total sozinho).
+// % do dividendo. O fundo calcula sobre o saldo MÉDIO do ano dele; se o usuário
+// informar esse valor (`baseDiv`), usa. Senão usa o saldo registrado mais perto
+// antes do pagamento (ou o primeiro depois) e devolve a data, para a tela dizer
+// sobre o que é a conta. Sem saldo nenhum: null, não zero.
+export function pctDividendo(s,t){
+  if(_num(t.baseDiv)&&t.baseDiv>0)return {pct:t.valor/t.baseDiv*100,base:t.baseDiv,em:null};
+  const l=_atualizacoes(s).filter(a=>a.saldo>0),a=l.filter(x=>x.data<=t.data).pop()||l[0];
+  return a?{pct:t.valor/a.saldo*100,base:a.saldo,em:a.data}:null;
+}
 export function resumoIncolink(s,transacoes){
   const p=periodosSuper(s),soma=f=>p.reduce((a,x)=>a+f(x),0)/100;
   const saques=soma(x=>x.descontos!=null?_ct(x.descontos):0),entrou=soma(x=>_ct(x.delta)+(x.descontos!=null?_ct(x.descontos):0));
-  const porAno={};let tot=0;
-  for(const t of transacoes||[])if(t&&t.superId===s.id&&t.tipo==="receita"&&t.data){const a=t.data.slice(0,4);porAno[a]=(porAno[a]||0)+_ct(t.valor);tot+=_ct(t.valor);}
+  const porAno={},lista=[];let tot=0;
+  for(const t of transacoes||[])if(t&&t.superId===s.id&&t.tipo==="receita"&&t.data){const a=t.data.slice(0,4);lista.push({id:t.id,data:t.data,valor:t.valor,...(pctDividendo(s,t)||{pct:null})});porAno[a]=(porAno[a]||0)+_ct(t.valor);tot+=_ct(t.valor);}
   return {saldo:saldoSuper(s),desde:p.length?p[0].de:null,entrou:p.length?entrou:null,saques,
-    dividendos:tot/100,porAno:Object.keys(porAno).sort().reverse().map(ano=>({ano,valor:porAno[ano]/100}))};
+    dividendos:tot/100,lista:lista.sort((a,b)=>b.data.localeCompare(a.data)),porAno:Object.keys(porAno).sort().reverse().map(ano=>({ano,valor:porAno[ano]/100}))};
 }
 export function converterEmSuper(perfil,bancoId,{id,nome,atualizacao,tipo="super"}){
   const p=perfil||{},banco=(p.bancos||[]).find(b=>b.id===bancoId);

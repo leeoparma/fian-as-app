@@ -1521,11 +1521,14 @@ function SuperCard({s,data,setData,currency}){
     if(!(valor>0)||!dv.data){alert("Preencha o valor e a data.");return;}
     if(dv.data>hojeLocal()){alert("A data não pode ser no futuro.");return;}
     if(!dv.bancoId){alert("Escolha o banco em que o dinheiro caiu.");return;}
-    const t={id:uid(),tipo:"receita",descricao:`Dividendo ${s.nome}`,valor,categoria:"Dividendos",data:dv.data,bancoId:dv.bancoId,nfImg:null,nfManual:false,superId:s.id};
+    const t={id:uid(),tipo:"receita",descricao:`Dividendo ${s.nome}`,valor,categoria:"Dividendos",data:dv.data,bancoId:dv.bancoId,nfImg:null,nfManual:false,superId:s.id,...(n(dv.base)>0?{baseDiv:n(dv.base)}:{})};
     const ja=acharIgual(t,data.transacoes);
-    if(ja&&ja.superId===s.id){alert("Este dividendo já está lançado.");return;}
+    if(ja&&ja.superId===s.id){
+      if(!t.baseDiv){alert("Este dividendo já está lançado.");return;}
+      setData(d=>({...d,transacoes:d.transacoes.map(x=>x.id===ja.id?{...x,baseDiv:t.baseDiv}:x)}));setDv(null);return; // só completa o saldo médio
+    }
     // já lançado à mão ou pelo extrato: liga o existente, não repete
-    if(ja&&window.confirm(`Já existe “${ja.descricao}” com este valor, data e banco. É este dividendo?\n\nOK: uso o que já existe. Cancelar: lanço outro.`))setData(d=>({...d,transacoes:d.transacoes.map(x=>x.id===ja.id?{...x,superId:s.id,categoria:"Dividendos"}:x)}));
+    if(ja&&window.confirm(`Já existe “${ja.descricao}” com este valor, data e banco. É este dividendo?\n\nOK: uso o que já existe. Cancelar: lanço outro.`))setData(d=>({...d,transacoes:d.transacoes.map(x=>x.id===ja.id?{...x,superId:s.id,categoria:"Dividendos",...(t.baseDiv?{baseDiv:t.baseDiv}:{})}:x)}));
     else setData(d=>({...d,transacoes:[...d.transacoes,t]}));
     setDv(null);
   }
@@ -1544,16 +1547,17 @@ function SuperCard({s,data,setData,currency}){
       <p style={{margin:0,fontSize:12,color:D.text2}}>{ri.entrou==null?"O que entrou aparece a partir da próxima atualização.":ri.entrou>=0?<>Entrou desde {dBR(ri.desde)}: <b style={{color:D.green}}>{fmtM(ri.entrou,currency)}</b></>:<span style={{color:D.gold}}>O saldo caiu {fmtM(-ri.entrou,currency)} sem saque informado.</span>}{ri.saques>0&&` · saques ${fmtM(ri.saques,currency)}`}</p>
       <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8,marginTop:8,paddingTop:8,borderTop:`1px solid ${D.border2}`}}>
         <div><p style={{margin:0,fontSize:12,color:D.text2}}>Dividendos recebidos</p><p style={{margin:0,fontSize:17,fontWeight:700,color:ri.dividendos>0?D.green:D.text3}}>{fmtM(ri.dividendos,currency)}</p>
-          {ri.porAno.map(x=><p key={x.ano} style={{margin:0,fontSize:11,color:D.text3}}>{x.ano}: {fmtM(x.valor,currency)}</p>)}</div>
-        <Btn sm outline onClick={()=>setDv({valor:"",data:hojeLocal(),bancoId:contas.length===1?contas[0].id:""})}>Recebi dividendo</Btn>
+          {ri.lista.map(x=><p key={x.id} style={{margin:"3px 0 0",fontSize:11,color:D.text3}}>{dBR(x.data)}: {fmtM(x.valor,currency)}{x.pct!=null&&<> · <b style={{color:D.green}}>{pc(x.pct)}</b> {x.em?`do saldo de ${dBR(x.em)}`:"do saldo médio"}</>}</p>)}
+          {ri.porAno.length>0&&ri.lista.length>ri.porAno.length&&ri.porAno.map(x=><p key={x.ano} style={{margin:"3px 0 0",fontSize:11,color:D.text3}}>Total {x.ano}: {fmtM(x.valor,currency)}</p>)}</div>
+        <Btn sm outline onClick={()=>setDv({valor:"",base:"",data:hojeLocal(),bancoId:contas.length===1?contas[0].id:""})}>Recebi dividendo</Btn>
       </div>
     </div>:r.rend!=null?<div style={{marginTop:10,padding:"8px 10px",background:D.bg3,borderRadius:8}}>
-      <p style={{margin:0,fontSize:12,color:D.text2}}>Rendeu desde {dBR(r.desde)}</p>
+      <p style={{margin:0,fontSize:12,color:D.text2}}>Rendeu desde {dBR(r.desde)}, já com dividendos</p>
       <p style={{margin:"2px 0 0",fontSize:17,fontWeight:700,color:cor(r.rend)}}>{sinal(r.rend)}{r.pct!=null&&<span style={{fontSize:12}}> · {pc(r.pct)}</span>}</p>
-      <p style={{margin:"4px 0 0",fontSize:11,color:D.text3}}>Contribuições {fmtM(r.contrib,currency)} · imposto, taxas e seguro {fmtM(r.descontos,currency)}</p>
+      {(r.contrib!=null||r.descontos!=null)&&<p style={{margin:"4px 0 0",fontSize:11,color:D.text3}}>{[r.contrib!=null&&`Contribuições ${fmtM(r.contrib,currency)}`,r.descontos!=null&&`imposto, taxas e seguro ${fmtM(r.descontos,currency)}`].filter(Boolean).join(" · ")}</p>}
       {r.semDescontos&&<p style={{margin:"4px 0 0",fontSize:11,color:D.gold}}>Falta informar descontos em alguma atualização, então o rendimento real é maior que este.</p>}
-      {r.semRend>0&&<p style={{margin:"4px 0 0",fontSize:11,color:D.gold}}>{r.semRend} {r.semRend!==1?"atualizações":"atualização"} sem contribuição informada: fora desta conta.</p>}
-    </div>:<p style={{margin:"10px 0 0",fontSize:12,color:D.text2}}>{r.periodos.length?"Informe as contribuições na atualização para eu calcular o rendimento.":"O rendimento aparece a partir da próxima atualização."}</p>}
+      {r.semRend>0&&<p style={{margin:"4px 0 0",fontSize:11,color:D.gold}}>{r.semRend} {r.semRend!==1?"atualizações":"atualização"} sem contribuição nem rendimento informado: fora desta conta.</p>}
+    </div>:<p style={{margin:"10px 0 0",fontSize:12,color:D.text2}}>{r.periodos.length?"Edite a atualização no histórico e informe as contribuições ou o rendimento que o site mostra.":"O rendimento aparece a partir da próxima atualização."}</p>}
     <button onClick={()=>setHist(v=>!v)} aria-expanded={hist} style={{...bt,fontSize:12,color:D.text3,padding:"8px 0 0"}}>{hist?"▲ fechar histórico":`▼ histórico (${lista.length})`}</button>
     {hist&&<div style={{marginTop:6}}>
       {[...lista].reverse().map(a=>{const p=r.periodos.find(x=>x.id===a.id);return <div key={a.id} style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8,padding:"7px 0",borderBottom:`1px solid ${D.border}`,fontSize:12}}>
@@ -1576,7 +1580,7 @@ function SuperCard({s,data,setData,currency}){
         <label style={lb}>Contribuições, valor cheio{num("contrib")}</label>
         <label style={lb}>Imposto, taxas e seguro descontados{num("descontos")}</label>
         {n(f.contrib)>0&&n(f.descontos)==null&&<button onClick={()=>setF(x=>({...x,descontos:(n(x.contrib)*0.15).toFixed(2)}))} style={{...bt,fontSize:12,color:D.blue,textAlign:"left",padding:0}}>Usar só o imposto de 15%: {fmtM(n(f.contrib)*0.15,currency)}. Vale para o que o patrão paga; some taxas e seguro.</button>}
-        <label style={lb}>Rendimento que o site mostra (opcional){num("rendInformado","em branco, eu calculo")}</label>
+        <label style={lb}>Rendimento ou dividendos que o site mostra (opcional){num("rendInformado","em branco, eu calculo")}</label>
       </>:<p style={{margin:0,fontSize:12,color:D.text2}}>Este é o ponto de partida, então só preciso do saldo.</p>}
       <div style={{display:"flex",gap:8,justifyContent:"flex-end"}}><Btn outline color={D.text3} onClick={()=>setF(null)}>Cancelar</Btn><Btn onClick={salvar}>Salvar</Btn></div>
     </Modal>}
@@ -1584,6 +1588,7 @@ function SuperCard({s,data,setData,currency}){
       <label style={lb}>Valor que caiu ({currency})<input type="number" inputMode="decimal" step="0.01" value={dv.valor} onChange={e=>setDv(x=>({...x,valor:e.target.value}))} style={{marginTop:4}}/></label>
       <label style={lb}>Data<input type="date" value={dv.data} max={hojeLocal()} onChange={e=>setDv(x=>({...x,data:e.target.value}))} style={{marginTop:4}}/></label>
       <label style={lb}>Banco em que caiu<select value={dv.bancoId} onChange={e=>setDv(x=>({...x,bancoId:e.target.value}))} style={{marginTop:4}}><option value="">Selecione...</option>{contas.map(b=><option key={b.id} value={b.id}>{b.nome}</option>)}</select></label>
+      <label style={lb}>Saldo médio que o fundo usou (opcional)<input type="number" inputMode="decimal" step="0.01" value={dv.base} placeholder="em branco, uso o saldo registrado" onChange={e=>setDv(x=>({...x,base:e.target.value}))} style={{marginTop:4}}/></label>
       <p style={{margin:0,fontSize:12,color:D.text2}}>Entra como receita nesse banco, na categoria Dividendos. O saldo do {s.nome} não muda.</p>
       <div style={{display:"flex",gap:8,justifyContent:"flex-end"}}><Btn outline color={D.text3} onClick={()=>setDv(null)}>Cancelar</Btn><Btn onClick={salvarDiv}>Lançar</Btn></div>
     </Modal>}</>;

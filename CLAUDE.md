@@ -396,3 +396,4 @@ Caso real (10/08/2026): a trava anti-base64 foi commitada em `89b1499` e reporta
 - `converterEmSuper` tira os lançamentos e recorrências da conta e guarda em `antigos`; `desfazerSuper` devolve.
 - **Modal nunca dentro de `Card`:** o `backdrop-filter` do Card prende `position:fixed` dentro dele (achado no teste).
 - **Incolink / ACIRT** (na tela: "Redundancy") = item de `supers` com `tipo:"incolink"` (sem `tipo` = super). Não rende dentro da conta: `resumoIncolink` trata variação + saques como contribuição. Dividendo anual cai no banco: receita comum com `superId`; os totais por ano saem dessas transações, nada é gravado em dobro. `contaPresa(tipo)` decide o que vai para `supers`.
+- **% do dividendo:** `pctDividendo` usa `baseDiv` (saldo médio informado) ou o saldo registrado mais perto, e a tela sempre diz qual. No Cbus o dividendo fica dentro da conta: é `rendInformado`, não vira transação.

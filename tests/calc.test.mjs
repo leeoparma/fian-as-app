@@ -9,7 +9,7 @@ import {
   CAT_INTERNAS,_ymdC,faturaDeCompra,vencimentoDe,faturaAbertaHoje,totalPagoFatura,calcFaturaPagamentos,
   calcRFAnual,calcValorAtualRF,calcImpostoBR,calcImpostoAU,
   aporteMedio,totalProventoAgendado,diasAte,
-  totaisTransacoes,periodosSuper,resumoSuper,resumoIncolink,saldoSuper,totalSuper,converterEmSuper,desfazerSuper,saldoBanco,parcelaValor,parcelaData,
+  totaisTransacoes,periodosSuper,resumoSuper,resumoIncolink,pctDividendo,saldoSuper,totalSuper,converterEmSuper,desfazerSuper,saldoBanco,parcelaValor,parcelaData,
   calcSaldos,calcDividas,totaisPorPessoa,
   salarioMensal,converteMoeda,taxaMensalSim,simularJuros,
   semFotos,mesclarFotos,extraiFotosBase64,contemBase64,projetarFluxo,ocorrenciasRecorrencia,addDias,pendentesRecorrencia,separarRecorrentes,montarAgendaPush,compraAcao,vendaAcao,
@@ -2679,4 +2679,16 @@ test("incolink: o que entrou = variação + saques; dividendo soma por ano só d
   assert.equal(r.dividendos,212.3);assert.deepEqual(r.porAno,[{ano:"2026",valor:102.2},{ano:"2025",valor:110.1}]);
   assert.equal(resumoIncolink(sup({data:"2026-12-28",saldo:5}),undefined).entrou,null);
   assert.equal(converterEmSuper({bancos:[{id:"b",nome:"INCOLINK"}]},"b",{id:"s",tipo:"incolink",atualizacao:{}}).supers[0].tipo,"incolink");
+});
+
+test("dividendo: % usa o saldo médio informado; senão, o saldo registrado, com a data", ()=>{
+  const s=sup({data:"2026-06-30",saldo:2000},{data:"2026-12-28",saldo:2500});
+  assert.deepEqual(pctDividendo(s,{valor:98,data:"2026-11-26",baseDiv:1960}),{pct:5,base:1960,em:null});
+  assert.deepEqual(pctDividendo(s,{valor:100,data:"2026-11-26"}),{pct:5,base:2000,em:"2026-06-30"});
+  assert.equal(pctDividendo(s,{valor:100,data:"2025-11-26"}).em,"2026-06-30");   // só há saldo depois: usa e diz a data
+  assert.equal(pctDividendo(sup({data:"2026-06-30",saldo:0}),{valor:100,data:"2026-11-26"}),null);
+});
+test("super: só com o rendimento do site já sai a %, e contribuição não informada fica null", ()=>{
+  const r=resumoSuper(sup({data:"2026-06-30",saldo:10000},{data:"2026-12-28",saldo:10300,rendInformado:300}));
+  assert.equal(r.rend,300);assert.equal(r.pct.toFixed(4),"3.0000");assert.equal(r.contrib,null);assert.equal(r.descontos,null);
 });
