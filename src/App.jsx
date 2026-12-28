@@ -9,7 +9,7 @@ import {
   calcSaldos as calcSaldosPure, calcDividas as calcDividasPure, totaisPorPessoa as totaisPorPessoaPure,
   salarioMensal, converteMoeda, taxaMensalSim, simularJuros,
   semFotos, mesclarFotos, extraiFotosBase64, projetarFluxo,
-  soAtivos, soEncerrados, encerrarInvestimento, casaProvento, proventosDoAtivo, valorMercado, mesclarSnapshot,
+  soAtivos, soEncerrados, encerrarInvestimento, casaProvento, proventosDoAtivo, valorMercado, mesclarSnapshot, separarRecorrentes,
   validaInvestimento, corretagemDeCompra, valorAplicado, validaProvento, backfillVinculoProvento, mesDe, mesKeyDe,
   resumoProventos, yieldCarteira, sanitizaFontes, marcaFonteLegado, limpaDyDeFonteDuvidosa, addDias, montarAgendaPush, pendentesRecorrencia,
   compraAcao, vendaAcao, pendentesRecorrenciaSW, relatorioMensal, compararMeses, serieGastoAcumulado, extratoComSaldo,
@@ -1648,7 +1648,7 @@ function RevisarImport({allData,profileId,itens,setItens,info,banco,bancos,catD,
 
 // ── Lançamentos Tab ───────────────────────────────────────────────────────────
 const ordCat=a=>[...a].sort((x,y)=>x.localeCompare(y,"pt-BR"));
-function LancamentosTab({allData,editarTudo,data,setData,currency,mes,setMes,profileId}){
+function LancamentosTab({recAuto,ligarRecAuto,allData,editarTudo,data,setData,currency,mes,setMes,profileId}){
   const [modal,setModal]=useState(null);const [form,setForm]=useState({});
   const [showNF,setShowNF]=useState(false);const [showExtratoNF,setShowExtratoNF]=useState(false);
   const [newCatD,setNewCatD]=useState("");const [newCatR,setNewCatR]=useState("");
@@ -1953,6 +1953,10 @@ ${paginas}
 
     {data.recorrencias?.length>0&&<Card>
       <p style={{fontSize:13,fontWeight:700,color:D.text,marginBottom:8}}>🔄 Recorrentes</p>
+      <label style={{display:"flex",alignItems:"center",gap:10,padding:"8px 10px",marginBottom:8,borderRadius:8,border:`1px solid ${recAuto?D.green+"66":D.border2}`,cursor:"pointer"}}>
+        <input type="checkbox" checked={!!recAuto} onChange={e=>ligarRecAuto(e.target.checked)} style={{width:20,height:20,flexShrink:0}}/>
+        <span style={{fontSize:12,color:D.text}}>Lançar automaticamente no dia<span style={{display:"block",fontSize:11,color:D.text3}}>{recAuto?`Ligado desde ${recAuto.split("-").reverse().join("/")}, nos três países.`:"Desligado: o app só mostra a lista para você confirmar."}</span></span>
+      </label>
       {data.recorrencias.map(r=><div key={r.id} style={{display:"flex",justifyContent:"space-between",alignItems:"center",padding:"7px 10px",background:D.bg3,borderRadius:8,fontSize:12,marginBottom:4}}>
         <span style={{color:D.text2}}>{r.descricao} <span style={{color:D.text3,fontSize:10}}>{r.frequencia==="semanal"?`toda ${["dom","seg","ter","qua","qui","sex","sáb"][r.diaSemana!=null?r.diaSemana:1]}`:r.frequencia==="quinzenal"?`a cada 2 sem · ${["dom","seg","ter","qua","qui","sex","sáb"][r.diaSemana!=null?r.diaSemana:1]}`:`dia ${r.dia}`}</span></span>
         <div style={{display:"flex",gap:8,alignItems:"center"}}><span style={{fontWeight:700,color:r.tipo==="receita"?D.green:D.red}}>{r.tipo==="receita"?"+":"-"}{fmtM(r.valor,currency)}</span><button onClick={()=>{setRecForm({editId:r.id,tipo:r.tipo,descricao:r.descricao,valor:String(r.valor),categoria:r.categoria,frequencia:r.frequencia||"mensal",dia:r.dia,diaSemana:r.diaSemana,inicio:r.inicio||"",bancoId:r.bancoId});setModalRec(true);}} style={{border:"none",background:"none",cursor:"pointer",color:D.text3,fontSize:12}}>✏️</button><button onClick={()=>setData(d=>({...d,recorrencias:(d.recorrencias||[]).filter(x=>x.id!==r.id)}))} style={{border:"none",background:"none",cursor:"pointer",color:D.red,fontSize:12}}>🗑</button></div>
@@ -5691,21 +5695,40 @@ function AppInner(){
     }
     return out;
   },[session,carregado,diaHoje,...PROFILES.flatMap(p=>[allData[p.id]?.recorrencias,allData[p.id]?.transacoes])]);
+  // Automático: `recAuto` = dia em que foi LIGADO (null = desligado), igual nos 3
+  // perfis e sincronizado. Só entra sozinho o que vence desse dia em diante; o
+  // que já estava atrasado continua pedindo confirmação. Enquanto uma
+  // recorrência tiver atrasado sem resposta, as novas dela esperam: lançar a
+  // nova moveria `ultimoLanc` e a atrasada sumiria da lista sem ninguém decidir.
+  const recAuto=PROFILES.map(p=>allData[p.id]?.recAuto).find(Boolean)||null;
+  const {recAutos,recLista}=separarRecorrentes(recPend,recAuto);
+  const [recFeitos,setRecFeitos]=useState([]);
+  useEffect(()=>{
+    if(!recAutos.length||!loadOk.current)return;
+    gravarRecorrentes(recAutos,recAutos);
+    setRecFeitos(f=>[...f,...recAutos.filter(x=>!f.some(y=>y.t.id===x.t.id))]);
+  },[recPend,recAuto]);
+  function ligarRecAuto(liga){
+    editarTudo(all=>{const out={...all};for(const {id} of PROFILES)if(out[id])out[id]={...out[id],recAuto:liga?hojeLocal():null};return out;});
+  }
   // Lança os marcados e dá os desmarcados por resolvidos (não voltam a aparecer)
   function resolverRecorrentes(lancar){
-    const meus=recPend.filter(x=>lancar&&!recFora.has(x.t.id));
+    gravarRecorrentes(recLista.filter(x=>lancar&&!recFora.has(x.t.id)),recLista);
+    setRecFora(new Set());
+  }
+  // `resolvidos` inclui os recusados: avança ultimoLanc para não voltarem
+  function gravarRecorrentes(meus,resolvidos){
     editarTudo(all=>{
       const out={...all};
-      for(const pid of new Set(recPend.map(x=>x.pid))){
+      for(const pid of new Set(resolvidos.map(x=>x.pid))){
         const p=out[pid];if(!p)continue;
         const tem=new Set((p.transacoes||[]).map(t=>t.id)),ult={};
-        for(const x of recPend)if(x.pid===pid&&(!ult[x.t.recorrenciaId]||x.t.data>ult[x.t.recorrenciaId]))ult[x.t.recorrenciaId]=x.t.data;
+        for(const x of resolvidos)if(x.pid===pid&&(!ult[x.t.recorrenciaId]||x.t.data>ult[x.t.recorrenciaId]))ult[x.t.recorrenciaId]=x.t.data;
         out[pid]={...p,transacoes:[...(p.transacoes||[]),...meus.filter(x=>x.pid===pid&&!tem.has(x.t.id)).map(x=>x.t)],
           recorrencias:(p.recorrencias||[]).map(r=>ult[r.id]?{...r,ultimoLanc:ult[r.id]}:r)};
       }
       return out;
     });
-    setRecFora(new Set());
   }
 
   const snapDone=useRef(false);
@@ -5837,10 +5860,16 @@ function AppInner(){
         <select value={mes} onChange={e=>setMes(+e.target.value)} style={{width:"auto",padding:"5px 10px"}}>{MESES_OPC.map(i=><option key={i} value={i}>{rotuloMes(i)}</option>)}</select>
       </div>}
 
-      {recPend.length>0&&!recDepois&&(()=>{const n=recPend.filter(x=>!recFora.has(x.t.id)).length;return <Card style={{border:`1px solid ${D.purple}55`,marginBottom:"1rem"}}>
-        <p style={{margin:0,fontSize:13,fontWeight:700,color:D.text}}>🔄 {recPend.length===1?"1 recorrente venceu":`${recPend.length} recorrentes venceram`} e não {recPend.length===1?"foi lançado":"foram lançados"}</p>
-        <p style={{margin:"2px 0 6px",fontSize:11,color:D.text3}}>Nada é lançado sem você confirmar.</p>
-        <div style={{maxHeight:180,overflowY:"auto",marginBottom:8}}>{recPend.map(({pid,t})=>{const pf=PROFILES.find(p=>p.id===pid);return <label key={pid+t.id} style={{display:"flex",alignItems:"center",gap:8,padding:"4px 0",fontSize:12,color:D.text2,cursor:"pointer"}}>
+      {recFeitos.length>0&&<Card style={{border:`1px solid ${D.purple}55`,marginBottom:"1rem"}}>
+        <p style={{margin:0,fontSize:13,fontWeight:700,color:D.text}}>🔄 Recorrentes lançados automaticamente</p>
+        <div style={{maxHeight:140,overflowY:"auto",margin:"6px 0 8px"}}>{recFeitos.map(({pid,t})=><p key={pid+t.id} style={{margin:"2px 0",fontSize:12,color:D.text2}}>{t.data.split("-").reverse().join("/")} · {t.descricao||"Sem descrição"} · {fmtM(t.valor,PROFILES.find(p=>p.id===pid)?.currency)}</p>)}</div>
+        <div style={{display:"flex",gap:8}}><Btn sm color={D.green} onClick={()=>setRecFeitos([])}>Ok</Btn>
+          <Btn sm outline color={D.red} onClick={()=>{const ids=new Set(recFeitos.map(x=>x.t.id));editarTudo(all=>{const o={...all};for(const pid of new Set(recFeitos.map(x=>x.pid)))o[pid]={...o[pid],transacoes:(o[pid].transacoes||[]).filter(t=>!ids.has(t.id))};return o;});setRecFeitos([]);}}>Desfazer</Btn></div>
+      </Card>}
+      {recLista.length>0&&!recDepois&&(()=>{const n=recLista.filter(x=>!recFora.has(x.t.id)).length;return <Card style={{border:`1px solid ${D.purple}55`,marginBottom:"1rem"}}>
+        <p style={{margin:0,fontSize:13,fontWeight:700,color:D.text}}>🔄 {recLista.length===1?"1 recorrente venceu":`${recLista.length} recorrentes venceram`} e não {recLista.length===1?"foi lançado":"foram lançados"}</p>
+        <p style={{margin:"2px 0 6px",fontSize:11,color:D.text3}}>{recAuto?"Venceram antes de você ligar o automático, por isso peço confirmação.":"Nada é lançado sem você confirmar."}</p>
+        <div style={{maxHeight:180,overflowY:"auto",marginBottom:8}}>{recLista.map(({pid,t})=>{const pf=PROFILES.find(p=>p.id===pid);return <label key={pid+t.id} style={{display:"flex",alignItems:"center",gap:8,padding:"4px 0",fontSize:12,color:D.text2,cursor:"pointer"}}>
           <input type="checkbox" checked={!recFora.has(t.id)} onChange={()=>setRecFora(f=>{const x=new Set(f);x.has(t.id)?x.delete(t.id):x.add(t.id);return x;})} style={{width:18,height:18,flexShrink:0}}/>
           <span style={{flex:1,minWidth:0}}>{t.data.split("-").reverse().join("/")} · {t.descricao||"Sem descrição"}</span><span style={{color:t.tipo==="receita"?D.green:D.red,fontWeight:600}}>{fmtM(t.valor,pf?.currency)}</span></label>;})}</div>
         <div style={{display:"flex",gap:8,flexWrap:"wrap"}}>
@@ -6010,7 +6039,7 @@ function AppInner(){
       </div>}
 
       {tab===1&&<BancosTab data={data} setData={setData} currency={currency}/>}
-      {tab===2&&<LancamentosTab allData={allData} editarTudo={editarTudo} setMes={setMes} data={data} setData={setData} currency={currency} mes={mes} profileId={profileId}/>}
+      {tab===2&&<LancamentosTab recAuto={recAuto} ligarRecAuto={ligarRecAuto} allData={allData} editarTudo={editarTudo} setMes={setMes} data={data} setData={setData} currency={currency} mes={mes} profileId={profileId}/>}
       {tab===3&&<CartaoTab data={data} setData={setData} currency={currency} mes={mes}/>}
       {tab===4&&<InvestimentosTab data={data} setData={setData} currency={currency} profileId={profileId} userId={session?.user?.id}/>}
       {tab===5&&<MetasTab data={data} setData={setData} currency={currency}/>}

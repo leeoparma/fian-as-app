@@ -12,7 +12,7 @@ import {
   totaisTransacoes,saldoBanco,parcelaValor,parcelaData,
   calcSaldos,calcDividas,totaisPorPessoa,
   salarioMensal,converteMoeda,taxaMensalSim,simularJuros,
-  semFotos,mesclarFotos,extraiFotosBase64,contemBase64,projetarFluxo,ocorrenciasRecorrencia,addDias,pendentesRecorrencia,montarAgendaPush,compraAcao,vendaAcao,
+  semFotos,mesclarFotos,extraiFotosBase64,contemBase64,projetarFluxo,ocorrenciasRecorrencia,addDias,pendentesRecorrencia,separarRecorrentes,montarAgendaPush,compraAcao,vendaAcao,
   ocorrenciasSWAte,pendentesRecorrenciaSW,relatorioMensal,compararMeses,serieGastoAcumulado,extratoComSaldo,
 rentabilidadeRF,serieRentabilidadeRF,composicaoAcoes,
 rentabilidadeAcoesDesdeInicio,ganhoAcoesEntreSnapshots,rentabilidadeAcoes,isRFAtivo,calcValorLiquidoRF,
@@ -2631,4 +2631,10 @@ test("recorrência: com primeira parcela, começa nela e não antes", ()=>{
 });
 test("mesKeyDe atravessa a virada de ano nos dois sentidos", ()=>{
   assert.equal(mesKeyDe(2027,-1),"2026-12");assert.equal(mesKeyDe(2027,-12),"2026-01");assert.equal(mesKeyDe(2026,12),"2027-01");assert.equal(mesKeyDe(2026,7),"2026-08");
+});
+
+test("recorrência automática: só do dia em que ligou em diante; atrasada segura as novas dela", ()=>{
+  const x=(rec,data)=>({pid:"au",t:{recorrenciaId:rec,data}}),p=[x("a","2026-12-05"),x("a","2027-01-05"),x("b","2027-01-02")];
+  assert.deepEqual(separarRecorrentes(p,null),{recAutos:[],recLista:p});
+  assert.deepEqual(separarRecorrentes(p,"2026-12-30"),{recAutos:[p[2]],recLista:[p[0],p[1]]});
 });

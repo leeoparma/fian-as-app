@@ -966,6 +966,13 @@ export function pendentesRecorrencia(rec,transacoes,hojeStr){
     return true;
   });
 }
+// Divide os vencidos entre "entra sozinho" e "pede confirmação".
+// `desde` = dia em que o automático foi ligado (null = desligado).
+export function separarRecorrentes(pend,desde){
+  if(!desde)return {recAutos:[],recLista:pend};
+  const k=x=>x.pid+"|"+x.t.recorrenciaId,presas=new Set(pend.filter(x=>x.t.data<desde).map(k));
+  return {recAutos:pend.filter(x=>!presas.has(k(x))),recLista:pend.filter(x=>presas.has(k(x)))};
+}
 const _diaN=s=>{const [a,m,d]=s.split("-").map(Number);return Date.UTC(a,m-1,d)/864e5;};
 
 // ── Relatório mensal ─────────────────────────────────────────────────────────
