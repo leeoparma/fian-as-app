@@ -1845,3 +1845,57 @@ export function coberturaFfoFii(ffo,dividendo,{janela=12}={}){
     alerta:agregada==null?null:(agregada<100?"distribuindo acima do resultado":null),
   };
 }
+
+// ── Super (aposentadoria australiana) ────────────────────────────────────────
+// O saldo muda sem lançamento (rendimento, imposto de 15%, taxas, seguro), então
+// não dá para tratar como banco. O usuário digita o SALDO que o site mostra e,
+// se quiser, o que entrou e saiu; o app calcula o rendimento.
+// Fica em `perfil.supers`, FORA de `bancos`, para nunca entrar em "Saldo Bancos",
+// extrato ou seletor de conta.
+// Campo ausente é `null`, nunca zero: sem contribuição informada não há como
+// separar rendimento de depósito, e o app diz isso em vez de chutar.
+const _ct=v=>Math.round(v*100),_num=v=>v!=null&&Number.isFinite(v);
+const _atualizacoes=s=>[...((s&&s.atualizacoes)||[])].filter(a=>a&&a.data&&_num(a.saldo)).sort((a,b)=>a.data.localeCompare(b.data));
+export function saldoSuper(s){const l=_atualizacoes(s);return l.length?l[l.length-1].saldo:0;}
+export function totalSuper(lista){return (lista||[]).reduce((a,s)=>a+_ct(saldoSuper(s)),0)/100;}
+// Um período por atualização, a partir da 2ª.
+//  contrib = valor cheio que entrou · descontos = imposto + taxas + seguro
+//  rendInformado = o que o site mostra (opcional; vence o cálculo)
+export function periodosSuper(s){
+  const l=_atualizacoes(s);
+  return l.slice(1).map((a,i)=>{
+    const ant=l[i],delta=_ct(a.saldo)-_ct(ant.saldo),c=_num(a.contrib)?_ct(a.contrib):null,d=_num(a.descontos)?_ct(a.descontos):null;
+    const informado=_num(a.rendInformado);
+    const rend=informado?_ct(a.rendInformado):c!=null?delta-c+(d!=null?d:0):null;
+    const falta=informado&&c!=null?delta-(c+rend-(d!=null?d:0)):null;
+    // % sobre o saldo médio: o depósito do meio do período rendeu só parte dele
+    const base=rend!=null?_ct(ant.saldo)+(delta-rend)/2:0;
+    return {id:a.id,de:ant.data,ate:a.data,saldo:a.saldo,delta:delta/100,contrib:c!=null?c/100:null,descontos:d!=null?d/100:null,
+      rend:rend!=null?rend/100:null,fonte:informado?"informado":rend!=null?"calculado":null,
+      falta:falta!=null&&falta!==0?falta/100:null,pct:rend!=null&&base>0?rend/base*100:null};
+  });
+}
+export function resumoSuper(s){
+  const p=periodosSuper(s),com=p.filter(x=>x.rend!=null),soma=k=>p.reduce((a,x)=>a+(x[k]!=null?_ct(x[k]):0),0)/100;
+  return {saldo:saldoSuper(s),periodos:p,semRend:p.length-com.length,desde:com.length?com[0].de:null,
+    rend:com.length?soma("rend"):null,contrib:soma("contrib"),descontos:soma("descontos"),
+    semDescontos:com.some(x=>x.fonte==="calculado"&&x.descontos==null),
+    pct:com.length&&com.every(x=>x.pct!=null)?(com.reduce((a,x)=>a*(1+x.pct/100),1)-1)*100:null};
+}
+// Banco → Super. Os lançamentos e recorrências da conta saem das somas (a
+// contribuição do empregador não é receita sua), mas ficam em `antigos` para
+// dar para desfazer. Nada é jogado fora.
+export function converterEmSuper(perfil,bancoId,{id,nome,atualizacao}){
+  const p=perfil||{},banco=(p.bancos||[]).find(b=>b.id===bancoId);
+  if(!banco)return p;
+  const dele=t=>t&&t.bancoId===bancoId;
+  return {...p,bancos:p.bancos.filter(b=>b.id!==bancoId),transacoes:(p.transacoes||[]).filter(t=>!dele(t)),recorrencias:(p.recorrencias||[]).filter(r=>!dele(r)),
+    supers:[...(p.supers||[]),{id,nome:nome||banco.nome,atualizacoes:[atualizacao],
+      antigos:{banco,transacoes:(p.transacoes||[]).filter(dele),recorrencias:(p.recorrencias||[]).filter(dele)}}]};
+}
+export function desfazerSuper(perfil,superId){
+  const p=perfil||{},s=(p.supers||[]).find(x=>x.id===superId);
+  if(!s||!s.antigos)return p;
+  const volta=(lista,itens)=>{const ids=new Set((lista||[]).map(x=>x.id));return [...(lista||[]),...(itens||[]).filter(x=>!ids.has(x.id))];};
+  return {...p,supers:p.supers.filter(x=>x.id!==superId),bancos:volta(p.bancos,[s.antigos.banco]),transacoes:volta(p.transacoes,s.antigos.transacoes),recorrencias:volta(p.recorrencias,s.antigos.recorrencias)};
+}

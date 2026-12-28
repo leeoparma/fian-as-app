@@ -216,6 +216,7 @@ Os snapshots mensais ganharam campos ao longo do tempo. **Foto antiga NÃO tem o
 | `mes`, `patrimonio`, `bancos`, `investimentos` | origem |
 | `ativos[]` (detalhe por ativo) | **10/07/2026** (`9b82349`) |
 | `em` (dia em que a foto foi TIRADA) | **11/08/2026** |
+| `super` (ausente = não havia conta super; `patrimonio` já o inclui) | **28/12/2026** |
 
 **Todo consumidor precisa tratar a ausência como caso explícito — nunca interpretar campo faltante como zero, vazio ou dia 1.**
 
@@ -387,3 +388,10 @@ Caso real (10/08/2026): a trava anti-base64 foi commitada em `89b1499` e reporta
 - **`origem`** = texto original do extrato, gravado no lançamento importado. `criarApelidos` repete o nome que o usuário deu; linhas genéricas (transfer, PIX etc.) não ensinam.
 - **Recorrente variável:** mesmo nome e valor até 35% diferente, ±5 dias. Já lançada → entra como repetida, com opção "Corrigir o lançado". Ainda não lançada → `casarRecorrencias` grava `recorrenciaId` (só frequência mensal).
 - **`SeloIA`** nos blocos de análise de investimentos gerados por IA.
+
+## Super (Cbus) — 28/12/2026
+
+- **`perfil.supers[]`, FORA de `bancos`**, para nunca entrar em Saldo Bancos, extrato ou seletor de conta. Entra no patrimônio em 4 lugares via `totalSuper` (tela, consolidado, checagem e gravação da foto mensal).
+- O usuário digita o SALDO do site; `periodosSuper` (calc.mjs) calcula `rendimento = variação − contribuição cheia + descontos`. Contribuição em branco (`null`) → rendimento `null`, nunca zero nem a variação inteira. `rendInformado` vence o cálculo e a diferença aparece em `falta`.
+- `converterEmSuper` tira os lançamentos e recorrências da conta e guarda em `antigos`; `desfazerSuper` devolve.
+- **Modal nunca dentro de `Card`:** o `backdrop-filter` do Card prende `position:fixed` dentro dele (achado no teste).

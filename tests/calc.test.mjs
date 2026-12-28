@@ -9,7 +9,7 @@ import {
   CAT_INTERNAS,_ymdC,faturaDeCompra,vencimentoDe,faturaAbertaHoje,totalPagoFatura,calcFaturaPagamentos,
   calcRFAnual,calcValorAtualRF,calcImpostoBR,calcImpostoAU,
   aporteMedio,totalProventoAgendado,diasAte,
-  totaisTransacoes,saldoBanco,parcelaValor,parcelaData,
+  totaisTransacoes,periodosSuper,resumoSuper,saldoSuper,totalSuper,converterEmSuper,desfazerSuper,saldoBanco,parcelaValor,parcelaData,
   calcSaldos,calcDividas,totaisPorPessoa,
   salarioMensal,converteMoeda,taxaMensalSim,simularJuros,
   semFotos,mesclarFotos,extraiFotosBase64,contemBase64,projetarFluxo,ocorrenciasRecorrencia,addDias,pendentesRecorrencia,separarRecorrentes,montarAgendaPush,compraAcao,vendaAcao,
@@ -2637,4 +2637,37 @@ test("recorrência automática: só do dia em que ligou em diante; atrasada segu
   const x=(rec,data)=>({pid:"au",t:{recorrenciaId:rec,data}}),p=[x("a","2026-12-05"),x("a","2027-01-05"),x("b","2027-01-02")];
   assert.deepEqual(separarRecorrentes(p,null),{recAutos:[],recLista:p});
   assert.deepEqual(separarRecorrentes(p,"2026-12-30"),{recAutos:[p[2]],recLista:[p[0],p[1]]});
+});
+
+// ── Super ────────────────────────────────────────────────────────────────────
+const sup=(...a)=>({id:"s",nome:"Cbus",atualizacoes:a.map((x,i)=>({id:"a"+i,...x}))});
+test("super: rendimento = variação − contribuição + descontos", ()=>{
+  // 10.700 − 10.000 − 600 + 100 = 200 · base 10.000 + (600−100)/2 = 10.250 → 1,951%
+  const [p]=periodosSuper(sup({data:"2026-12-01",saldo:10000},{data:"2026-12-28",saldo:10700,contrib:600,descontos:100}));
+  assert.equal(p.rend,200);assert.equal(p.fonte,"calculado");assert.equal(p.pct.toFixed(3),"1.951");
+});
+test("super: sem contribuição informada NÃO inventa rendimento; zero informado vale zero", ()=>{
+  const b={data:"2026-12-01",saldo:10000};
+  const r=resumoSuper(sup(b,{data:"2026-12-28",saldo:10700}));
+  assert.equal(r.rend,null);assert.equal(r.semRend,1);assert.equal(r.periodos[0].delta,700);
+  assert.equal(resumoSuper(sup(b,{data:"2026-12-28",saldo:9900,contrib:0,descontos:0})).rend,-100);
+  assert.equal(resumoSuper(sup(b,{data:"2026-12-28",saldo:10700,contrib:600})).semDescontos,true);
+});
+test("super: rendimento do site vence o cálculo, e a diferença aparece", ()=>{
+  const [p]=periodosSuper(sup({data:"2026-12-01",saldo:10000},{data:"2026-12-28",saldo:10700,contrib:600,descontos:100,rendInformado:180}));
+  assert.equal(p.rend,180);assert.equal(p.fonte,"informado");assert.equal(p.falta,20);
+});
+test("super: saldo é o da data mais nova, mesmo digitado fora de ordem", ()=>{
+  const s=sup({data:"2026-12-28",saldo:300.1},{data:"2026-06-30",saldo:100});
+  assert.equal(saldoSuper(s),300.1);assert.equal(totalSuper([s,sup({data:"2026-01-01",saldo:0.2})]),300.3);assert.equal(totalSuper(undefined),0);assert.equal(saldoSuper({}),0);
+});
+test("super: converter tira das receitas e desfazer devolve tudo", ()=>{
+  const p={bancos:[{id:"b1",nome:"CommBank"},{id:"cb",nome:"Cbus",saldoInicial:9999}],
+    transacoes:[{id:"1",tipo:"receita",valor:300,bancoId:"cb",categoria:"Salário"},{id:"2",tipo:"receita",valor:50,bancoId:"b1",categoria:"Salário"}],recorrencias:[{id:"r",bancoId:"cb"},{id:"q",bancoId:"b1"}]};
+  const c=converterEmSuper(p,"cb",{id:"s",atualizacao:{id:"a",data:"2026-12-28",saldo:5871.33}});
+  assert.equal(totaisTransacoes(c.transacoes).receitas,50);assert.deepEqual(c.bancos.map(b=>b.id),["b1"]);assert.deepEqual(c.recorrencias.map(r=>r.id),["q"]);
+  assert.equal(totalSuper(c.supers),5871.33);assert.equal(c.supers[0].nome,"Cbus");
+  const d=desfazerSuper(c,"s"),ord=l=>[...l].sort((a,b)=>a.id<b.id?-1:1);
+  for(const k of ["bancos","transacoes","recorrencias"])assert.deepEqual(ord(d[k]),ord(p[k]));
+  assert.deepEqual(d.supers,[]);assert.equal(converterEmSuper(p,"nao-existe",{}),p);
 });
