@@ -1598,7 +1598,7 @@ function BancosTab({data,setData,currency}){
   function saveBanco(){
     if(contaPresa(form.tipo)){
       const saldo=parseFloat(form.saldoSuper);if(!Number.isFinite(saldo)||saldo<0){alert("Digite o saldo que aparece no site do fundo.");return;}
-      const id=uid(),nome=(form.nome||"").trim()||(form.tipo==="incolink"?"Incolink":"Super"),tipo=form.tipo,atualizacao={id:uid(),data:hojeLocal(),saldo};
+      const id=uid(),nome=(form.nome||"").trim()||(form.tipo==="incolink"?"Redundancy":"Super"),tipo=form.tipo,atualizacao={id:uid(),data:hojeLocal(),saldo};
       setData(d=>form.editId?converterEmSuper(d,form.editId,{id,tipo,nome,atualizacao}):{...d,supers:[...(d.supers||[]),{id,tipo,nome,atualizacoes:[atualizacao]}]});
       setExtratoBanco(null);setModal(false);setForm({});return;
     }
@@ -1654,7 +1654,7 @@ function BancosTab({data,setData,currency}){
     </Card>}
     {modal&&<Modal title={form.editId?"Editar banco":"Novo banco"} onClose={()=>setModal(false)}>
       <label style={{fontSize:12,color:D.text3}}>Nome<input value={form.nome||""} onChange={e=>setForm(f=>({...f,nome:e.target.value}))} placeholder="Ex: Nubank, ANZ..." style={{marginTop:4}}/></label>
-      <label style={{fontSize:12,color:D.text3}}>Tipo<select value={form.tipo||"corrente"} onChange={e=>setForm(f=>({...f,tipo:e.target.value}))} style={{marginTop:4}}><option value="corrente">Conta Corrente</option><option value="poupança">Poupança</option><option value="investimento">Conta Investimento</option><option value="digital">Conta Digital</option><option value="cartão">Cartão de crédito</option>{currency==="A$"&&<><option value="super">🔒 Super (aposentadoria)</option><option value="incolink">🔒 Incolink (redundancy)</option></>}</select></label>
+      <label style={{fontSize:12,color:D.text3}}>Tipo<select value={form.tipo||"corrente"} onChange={e=>setForm(f=>({...f,tipo:e.target.value}))} style={{marginTop:4}}><option value="corrente">Conta Corrente</option><option value="poupança">Poupança</option><option value="investimento">Conta Investimento</option><option value="digital">Conta Digital</option><option value="cartão">Cartão de crédito</option>{currency==="A$"&&<><option value="super">🔒 Super (aposentadoria)</option><option value="incolink">🔒 Redundancy (Incolink, ACIRT)</option></>}</select></label>
       {contaPresa(form.tipo)&&<p style={{margin:0,fontSize:12,lineHeight:1.5,color:D.text2}}>Conta no patrimônio, mas não no saldo dos bancos.{nVinc.t+nVinc.r>0?` ${nVinc.t} lançamento${nVinc.t!==1?"s":""} e ${nVinc.r} recorrência${nVinc.r!==1?"s":""} desta conta saem das receitas e despesas. Ficam guardados, e dá para desfazer.`:""}</p>}
       {contaPresa(form.tipo)&&<label style={{fontSize:12,color:D.text3}}>Saldo que o site mostra hoje ({currency})<input type="number" inputMode="decimal" step="0.01" value={form.saldoSuper||""} onChange={e=>setForm(f=>({...f,saldoSuper:e.target.value}))} style={{marginTop:4}}/></label>}
       {!contaPresa(form.tipo)&&<><label style={{fontSize:12,color:D.text3}}>Saldo inicial ({currency})<input type="number" value={form.saldoInicial||""} onChange={e=>setForm(f=>({...f,saldoInicial:e.target.value}))} style={{marginTop:4}}/></label>
@@ -5966,7 +5966,7 @@ function AppInner(){
   function saldoBanco(b){return saldoBancoCalc(b,data.transacoes);} // testado em calc.mjs
   const totBancos=data.bancos.reduce((a,b)=>a+saldoBanco(b),0);
   const totSuper=totalSuper(data.supers); // preso até a aposentadoria: patrimônio sim, saldo disponível não
-  const rotPreso=[data.supers.some(s=>s.tipo!=="incolink")&&"Super",data.supers.some(s=>s.tipo==="incolink")&&"Incolink"].filter(Boolean).join(" e ");
+  const rotPreso=[data.supers.some(s=>s.tipo!=="incolink")&&"Super",data.supers.some(s=>s.tipo==="incolink")&&"Redundancy"].filter(Boolean).join(" e ");
   const patrimonioLiq=totBancos+totInv+totSuper;
   const tiposI=TIPOS_INV.map(t=>({t,v:soAtivos(data.investimentos).filter(i=>i.tipo===t).reduce((a,b)=>a+valorMercado(b),0)})).filter(x=>x.v>0);
   const ultimos6=Array.from({length:6},(_,i)=>{const d=new Date(ANO_ATUAL,MES_ATUAL-5+i,1),m=d.getMonth(),a=d.getFullYear();const txs=data.transacoes.filter(t=>mesDe(t.data)===mesKeyDe(a,m)&&!CAT_INTERNAS.includes(t.categoria));const tt=totaisTransacoes(txs);return{label:MESES[m],r:tt.receitas,d:tt.despesas};});
