@@ -2,7 +2,8 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import {parseOFX,parseCSV,parsePDF,montarLinhas,limparEstabelecimento,lerValor,lerData,decodificar,conciliar,criarCategorizador,sugerirBanco,acharIgual,aplicarImportacao} from "../src/extrato.mjs";
+import {parseOFX,parseCSV,parsePDF,montarLinhas,limparEstabelecimento,lerValor,lerData,decodificar,conciliar,criarCategorizador,criarApelidos,casarRecorrencias,sugerirBanco,acharIgual,aplicarImportacao} from "../src/extrato.mjs";
+import {pendentesRecorrencia} from "../src/calc.mjs";
 const FX=JSON.parse(fs.readFileSync(new URL("./fixtures/extratos.json",import.meta.url)));
 const pdf=(n,ordem="dmy")=>parsePDF(FX[n].map(p=>montarLinhas(p.map(([s,x,y,w,h])=>({s,x,y,w,h})))),{ordem,hoje:new Date(2026,11,28)});
 const curto=r=>r.txs.map(t=>[t.data,(t.tipo==="receita"?1:-1)*t.valor,t.descricao]);
@@ -119,4 +120,40 @@ test("outro país sem o valor recebido: lança só esta ponta, não inventa", ()
 });
 test("recebido de outro país: a ponta de lá é saída", ()=>{
   const r=imp(mundo(),[c("2026-12-10",500,{tipo:"receita",mov:{alvo:"p:br",banco:"c6",valor:"1800"}})]);assert.equal(saldo(r.all,"br","c6"),-1800);
+});
+
+// ── apelidos e recorrentes de valor variável ─────────────────────────────────
+test("nome e categoria que você deu voltam na próxima importação",()=>{
+  const orig="WOOLWORTHS 1234 CAMPSIE AU";
+  const tx=[{id:"1",data:"2026-11-02",tipo:"despesa",valor:10,descricao:"Mercado da semana",categoria:"Alimentação",origem:orig}];
+  const it={tipo:"despesa",descricao:limparEstabelecimento("WOOLWORTHS 9999 CAMPSIE AU"),descricaoOrig:"WOOLWORTHS 9999 CAMPSIE AU"};
+  assert.equal(criarApelidos(tx)(it),"Mercado da semana");
+  assert.equal(criarCategorizador(tx)(it),"Alimentação");
+  assert.equal(criarApelidos([{...tx[0],descricao:limparEstabelecimento(orig)}])(it),null);
+});
+test("linha genérica de transferência não ensina nome",()=>{
+  const t={id:"1",data:"2026-11-02",tipo:"despesa",valor:10,descricao:"Aluguel",categoria:"Moradia",origem:"Transfer to xx1234 CommBank app"};
+  assert.equal(criarApelidos([t])({tipo:"despesa",descricao:"x",descricaoOrig:"Transfer to xx9999 CommBank app"}),null);
+});
+const luz={id:"R1",tipo:"despesa",descricao:"Energia Origin",valor:100,frequencia:"mensal",dia:15,bancoId:"b1"};
+const linha=(data,valor,descricao="Origin Energy")=>({data,valor,tipo:"despesa",descricao,descricaoOrig:descricao,categoria:"Moradia"});
+test("recorrente já lançada com outro valor: repetida, e dá para corrigir o valor",()=>{
+  const ex=[{id:"x",data:"2026-12-15",tipo:"despesa",valor:100,descricao:"Energia Origin",bancoId:"b1",recorrenciaId:"R1"}];
+  const [r]=conciliar([linha("2026-12-17",118.4)],ex,"b1");
+  assert.equal(r.nivel,"provavel");assert.equal(r.match.valorDiferente,true);
+  const out=aplicarImportacao({au:{transacoes:ex,bancos:[{id:"b1"}]}},"au","b1",[{...r,ajustar:true}],{uid:()=>"n"});
+  assert.equal(out.all.au.transacoes.length,1);assert.equal(out.all.au.transacoes[0].valor,118.4);
+  assert.equal(out.ajustados,1);assert.equal(out.novos,0);
+});
+test("valor muito diferente ou outro nome não é tratado como a recorrente",()=>{
+  const ex=[{id:"x",data:"2026-12-15",tipo:"despesa",valor:100,descricao:"Energia Origin",bancoId:"b1",recorrenciaId:"R1"}];
+  assert.equal(conciliar([linha("2026-12-16",300)],ex,"b1")[0].nivel,null);
+  assert.equal(conciliar([linha("2026-12-16",110,"Coles")],ex,"b1")[0].nivel,null);
+});
+test("extrato antes do lançamento: a linha vira a recorrente do mês, uma só vez",()=>{
+  const r=casarRecorrencias([linha("2026-12-14",92),linha("2026-12-16",95)],[luz],[],"b1");
+  assert.deepEqual(r.map(x=>x.recorrenciaId),["R1",undefined]);
+  const out=aplicarImportacao({au:{transacoes:[],bancos:[{id:"b1"}]}},"au","b1",[r[0]],{uid:()=>"n"});
+  assert.equal(out.all.au.transacoes[0].recorrenciaId,"R1");
+  assert.deepEqual(pendentesRecorrencia(luz,out.all.au.transacoes,"2026-12-28"),[]);
 });

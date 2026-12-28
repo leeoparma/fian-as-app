@@ -367,15 +367,53 @@ export function criarCategorizador(transacoes,{ignorar=[]}={}){
   const mapa=new Map();
   for(const t of [...(transacoes||[])].sort((a,b)=>String(a?.data).localeCompare(String(b?.data)))){
     if(!t||!t.categoria||t.categoria==="Outros"||ignorar.includes(t.categoria))continue;
-    const k=nomeKey(limparEstabelecimento(t.descricao));if(k.length>=3)mapa.set(t.tipo+"|"+k,t.categoria);
+    for(const n of [t.descricao,t.origem]){if(!n)continue;const k=nomeKey(limparEstabelecimento(n));if(k.length>=3&&!(n===t.origem&&generico(nomeKey(n))))mapa.set(t.tipo+"|"+k,t.categoria);}
   }
   return (it,validas)=>{
     const vale=c=>c&&(!validas||validas.includes(c))?c:null;
-    const h=vale(mapa.get(it.tipo+"|"+nomeKey(it.descricao)));if(h)return h;
+    const h=vale(mapa.get(it.tipo+"|"+nomeKey(it.descricao))||(it.descricaoOrig&&mapa.get(it.tipo+"|"+nomeKey(limparEstabelecimento(it.descricaoOrig)))));if(h)return h;
     const d=semAcento(it.descricao+" "+(it.descricaoOrig||""));
     for(const [re,cat] of REGRAS)if(re.test(d)&&(["Salário","Dividendos"].includes(cat)===(it.tipo==="receita"))){const c=vale(cat);if(c)return c;}
     return null;
   };
+}
+// Linha genérica ("Transfer to ...", "PIX enviado") serve a várias pessoas e
+// contas: aprender um nome por ela renomearia tudo, então não ensina nada.
+const generico=k=>/\b(transfer|transferencia|pix|ted|doc|payment|pagamento|bpay|direct|osko|deposit|deposito|withdrawal|saque)\b/.test(k);
+// Nome que VOCÊ deu a um lugar: compara o texto original do extrato guardado no
+// lançamento (`origem`) com o nome que ele tem hoje. Vale o mais recente.
+export function criarApelidos(transacoes){
+  const mapa=new Map();
+  for(const t of [...(transacoes||[])].sort((a,b)=>String(a?.data).localeCompare(String(b?.data)))){
+    if(!t?.origem||!t.descricao||t.transfId)continue;
+    const limpo=limparEstabelecimento(t.origem),k=nomeKey(limpo);
+    if(k.length<3||generico(nomeKey(t.origem)))continue;
+    if(t.descricao===limpo)mapa.delete(t.tipo+"|"+k);else mapa.set(t.tipo+"|"+k,t.descricao);
+  }
+  return it=>mapa.get(it.tipo+"|"+nomeKey(limparEstabelecimento(it.descricaoOrig||it.descricao)))||null;
+}
+// Recorrente de valor variável (luz, telefone): mesmo nome, valor até 35% diferente
+const valorPerto=(a,b)=>a>0&&b>0&&Math.abs(a-b)<=0.35*Math.max(a,b);
+// Liga a linha do extrato a uma recorrência MENSAL ainda não lançada no mês, para
+// o app não lançar de novo depois.
+export function casarRecorrencias(itens,recorrencias,transacoes,bancoId){
+  const usadas=new Set();
+  return itens.map(it=>{
+    const {recorrenciaId,recNome,...c}=it;
+    if(c.nivel)return c;
+    const r=(recorrencias||[]).find(r=>{
+      if((r.frequencia||"mensal")!=="mensal"||r.pausada||r.tipo!==c.tipo||(r.bancoId&&bancoId&&r.bancoId!==bancoId))return false;
+      if(!valorPerto(+r.valor,c.valor)||!parecido(c.descricao+" "+(c.descricaoOrig||""),r.descricao))return false;
+      const dia=+String(r.inicio||"").slice(8,10)||r.dia||1,[a,m]=c.data.split("-").map(Number);
+      const prev=Date.UTC(a,m-1,Math.min(dia,new Date(Date.UTC(a,m,0)).getUTCDate()))/864e5;
+      if(Math.abs(diaN(c.data)-prev)>5)return false;
+      const mes=c.data.slice(0,7);
+      return !usadas.has(r.id+mes)&&!(transacoes||[]).some(t=>t.recorrenciaId===r.id&&String(t.data).slice(0,7)===mes);
+    });
+    if(!r)return c;
+    usadas.add(r.id+c.data.slice(0,7));
+    return {...c,recorrenciaId:r.id,recNome:r.descricao,...(!c.autoCat&&r.categoria?{categoria:r.categoria,autoCat:true}:{})};
+  });
 }
 // Só sugere banco quando UM único nome cadastrado aparece no arquivo; senão ""
 // (o usuário escolhe). Importar no banco errado duplica tudo, então não chutar.
@@ -415,6 +453,11 @@ export function conciliar(candidatas,existentes,bancoId,{janela=3}={}){
   passo("certa",(c,t)=>conta(t)&&t.data===c.data);
   passo("provavel",(c,t)=>conta(t)&&Math.abs(diaN(t.data)-diaN(c.data))<=janela);
   passo("outra",(c,t)=>!conta(t)&&t.data===c.data);
+  // recorrente já lançada com outro valor (conta de luz): é a mesma despesa
+  for(const c of res){if(c.nivel)continue;
+    const t=ex.find(t=>!usado.has(t)&&t.recorrenciaId&&t.tipo===c.tipo&&conta(t)&&valorPerto(t.valor,c.valor)
+      &&Math.abs(diaN(t.data)-diaN(c.data))<=5&&parecido(c.descricao+" "+(c.descricaoOrig||""),t.descricao));
+    if(t){marca(c,t,"provavel");c.match.valorDiferente=true;}}
   return res;
 }
 // Para o lançamento manual: já existe um igual?
@@ -436,12 +479,17 @@ export function aplicarImportacao(all,pid,bancoId,itens,{uid,rotulos={}}){
   const txs={},de=p=>txs[p]||(txs[p]=[...((all[p]||{}).transacoes||[])]);
   const banco=(p,id)=>((all[p]||{}).bancos||[]).find(b=>b.id===id);
   const cartao=(p,id)=>banco(p,id)?.tipo==="cartão",usados=new Set();
-  let pontas=0,ligadas=0;const meses={};
+  let pontas=0,ligadas=0,ajustados=0;const meses={};
   const nova=(p,t)=>{de(p).push({nfImg:null,nfManual:false,...t,id:uid()});};
   for(const i of itens){
+    // "usar o valor do banco": corrige o lançamento que já existe, não cria outro
+    if(i.ajustar&&i.match){
+      if(de(pid).some(t=>t.id===i.match.id)){ajustados++;txs[pid]=de(pid).map(t=>t.id===i.match.id?{...t,valor:i.valor,...(i.fitid?{fitid:i.fitid}:{}),...(i.descricaoOrig?{origem:i.descricaoOrig}:{})}:t);}
+      continue;
+    }
     meses[i.data.slice(0,7)]=(meses[i.data.slice(0,7)]||0)+1;
     const sai=i.tipo==="despesa",seta=sai?"→":"←",volta=sai?"←":"→",fit=i.fitid?{fitid:i.fitid}:{};
-    if(!i.mov){nova(pid,{tipo:i.tipo,descricao:String(i.descricao||"").trim()||"Sem descrição",valor:i.valor,categoria:i.categoria,data:i.data,bancoId,...fit});continue;}
+    if(!i.mov){nova(pid,{tipo:i.tipo,descricao:String(i.descricao||"").trim()||"Sem descrição",valor:i.valor,categoria:i.categoria,data:i.data,bancoId,...fit,...(i.descricaoOrig?{origem:i.descricaoOrig}:{}),...(i.recorrenciaId?{recorrenciaId:i.recorrenciaId}:{})});continue;}
     const transfId=uid(),mesmo=i.mov.alvo.startsWith("b:"),alvo=i.mov.alvo.slice(2);
     const p2=mesmo?pid:alvo,b2=mesmo?alvo:(i.mov.banco||null);
     const v2=mesmo?i.valor:(+i.mov.valor||0);
@@ -459,5 +507,5 @@ export function aplicarImportacao(all,pid,bancoId,itens,{uid,rotulos={}}){
   }
   const out={...all};
   for(const p of Object.keys(txs))out[p]={...(all[p]||{}),transacoes:txs[p]};
-  return {all:out,novos:itens.length,pontas,ligadas,meses};
+  return {all:out,novos:itens.filter(i=>!(i.ajustar&&i.match)).length,pontas,ligadas,ajustados,meses};
 }

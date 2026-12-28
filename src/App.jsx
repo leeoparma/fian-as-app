@@ -21,7 +21,7 @@ calcValorLiquidoRF,
 grahamDefensivo, numeroGraham, precoTetoBazin, checklistBuyAndHold, CHECKLIST_PADRAO, cagrLucro,
 filtraFii, FII_PADRAO, serieRendimentosFii, resumoRendimentosFii, serieRecortada, coberturaFfoFii,
 } from "./calc.mjs";
-import {decodificar,parseOFX,parseCSV,parsePDF,montarLinhas,criarCategorizador,sugerirBanco,conciliar,acharIgual,aplicarImportacao,acharOutraPonta} from "./extrato.mjs";
+import {decodificar,parseOFX,parseCSV,parsePDF,montarLinhas,criarCategorizador,criarApelidos,casarRecorrencias,sugerirBanco,conciliar,acharIgual,aplicarImportacao,acharOutraPonta} from "./extrato.mjs";
 import {criarSync,mesclar3} from "./sync.mjs";
 import pdfUrl from "pdfjs-dist/legacy/build/pdf.min.mjs?url";
 import pdfWorkerUrl from "pdfjs-dist/legacy/build/pdf.worker.min.mjs?url";
@@ -102,7 +102,7 @@ const supa={
 // Token lido NA HORA (não preso em closure) — mesmo motivo do com401.
 configurarNf({url:SUPA_URL,key:SUPA_KEY,getToken:async()=>lsGet("session")?.token||(await renovarSessao())?.token});
 
-const D={bg:"#0a0e1a",bg2:"#0f1629",bg3:"#151d35",card:"#111827",card2:"#1a2235",border:"#1e2d4a",border2:"#253352",green:"#00d084",red:"#ff4757",blue:"#3b82f6",gold:"#f59e0b",purple:"#8b5cf6",text:"#f1f5f9",text2:"#94a3b8",text3:"#64748b"};
+const D={bg:"#0a0e1a",bg2:"#0f1629",bg3:"#151d35",card:"#111827",card2:"#1a2235",border:"#1e2d4a",border2:"#253352",green:"#00d084",red:"#ff4757",blue:"#3b82f6",gold:"#f59e0b",purple:"#8b5cf6",text:"#f1f5f9",text2:"#94a3b8",text3:"#8a9bb5"};
 const CORES=[D.green,D.blue,D.purple,D.gold,D.red,"#06b6d4","#ec4899"];
 // ── Sessão: renovação automática do token ─────────────────────────────────────
 // O access_token do Supabase dura ~1h. Sem renovar, o app "morre" em silêncio
@@ -475,7 +475,7 @@ async function fetchPrecoReal(ticker, profileId, full=false) {
   return null;
 }
 
-const GS=`*{box-sizing:border-box;margin:0;padding:0;}body{background:${D.bg};color:${D.text};font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;}input,select,textarea{background:${D.bg3};color:${D.text};border:1px solid ${D.border2};border-radius:8px;padding:8px 12px;font-size:13px;width:100%;outline:none;transition:border-color .2s;}input:focus,select:focus{border-color:${D.green};}input::placeholder{color:${D.text3};}select option{background:${D.bg3};}::-webkit-scrollbar{width:4px;height:4px;}::-webkit-scrollbar-thumb{background:${D.border2};border-radius:2px;}`;
+const GS=`*{box-sizing:border-box;margin:0;padding:0;}body{background:${D.bg};color:${D.text};font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;}input,select,textarea{background:${D.bg3};color:${D.text};border:1px solid ${D.border2};border-radius:8px;padding:8px 12px;font-size:13px;width:100%;outline:none;transition:border-color .2s;}input:focus,select:focus{border-color:${D.green};}input::placeholder{color:${D.text3};}select option{background:${D.bg3};}::-webkit-scrollbar{width:4px;height:4px;}::-webkit-scrollbar-thumb{background:${D.border2};border-radius:2px;}:root{color-scheme:dark;}select{-webkit-appearance:none;appearance:none;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%2394a3b8' stroke-width='1.6'/%3E%3C/svg%3E")!important;background-repeat:no-repeat!important;background-position:right 10px center!important;padding-right:28px!important;}input[type=checkbox]{accent-color:${D.green};}.topo{position:sticky;top:8px;z-index:50;}.abas{display:flex;flex-wrap:wrap;justify-content:center;gap:2px;}.aba{flex-direction:row;font-size:11px;padding:8px 6px;}@media (max-width:600px){.topo{position:static;}.abas{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));}.aba{flex-direction:column;justify-content:center;font-size:10px;padding:7px 1px;min-height:46px;}input:not([type=checkbox]),select,textarea{font-size:16px!important;}}`;
 
 const GRAF_HELP={
   barras:"📊 Barras — receitas (verde) e despesas (vermelho) de cada um dos últimos 6 meses, lado a lado. Serve para comparar o que entrou e o que saiu, mês a mês.",
@@ -517,6 +517,7 @@ function Modal({title,onClose,children,wide}){
     </div>
   </div>;
 }
+function SeloIA(){return <p role="note" style={{margin:"6px 0",padding:"6px 10px",borderRadius:8,border:`1px solid ${D.gold}66`,background:D.gold+"14",fontSize:11,lineHeight:1.5,color:D.gold}}>⚠️ Estimativa de IA: números e opiniões não conferidos e podem estar errados. Não decida compra ou venda por eles.</p>;}
 function Badge({children,color}){const c=color||D.green;return <span style={{fontSize:10,background:c+"22",color:c,borderRadius:20,padding:"2px 8px",fontWeight:600,border:`1px solid ${c}44`}}>{children}</span>;}
 function MiniBar({valor,total,cor}){const p=total>0?Math.min(100,(valor/total)*100):0;return <div style={{background:D.bg3,borderRadius:4,height:5,marginTop:4,overflow:"hidden"}}><div style={{width:p+"%",background:cor,borderRadius:4,height:5,transition:"width .5s",boxShadow:`0 0 6px ${cor}88`}}/></div>;}
 
@@ -1606,11 +1607,12 @@ function RevisarImport({allData,profileId,itens,setItens,info,banco,bancos,catD,
       {rep.length>0&&<p style={{fontSize:11,fontWeight:700,color:D.gold,margin:"2px 0"}}>JÁ LANÇADOS — marque só se for outro lançamento de verdade</p>}
       {rep.map(({it,i})=><div key={i} style={{background:D.gold+"12",border:`1px solid ${D.gold}44`,borderRadius:8,padding:"8px 10px"}}>
         <div style={{display:"flex",alignItems:"center",gap:8}}>
-          <input type="checkbox" aria-label={"Importar "+it.descricao} checked={it.incluir} onChange={e=>muda(i,{incluir:e.target.checked})} style={{width:18,height:18,flexShrink:0}}/>
+          <input type="checkbox" aria-label={"Importar "+it.descricao} checked={it.incluir} onChange={e=>muda(i,{incluir:e.target.checked,ajustar:false})} style={{width:18,height:18,flexShrink:0}}/>
           <div style={{flex:1,minWidth:0}}><p style={{margin:0,fontSize:12,fontWeight:600,color:D.text}}>{it.descricao}</p><p style={{margin:0,fontSize:11,color:D.text3}}>{dBR(it.data)}</p></div>
           <Valor it={it} i={i}/>
         </div>
-        <p style={{margin:"4px 0 0 26px",fontSize:11,color:D.gold}}>{it.nivel==="certa"?"Igual a":"Mesmo valor, data próxima:"} “{it.match.descricao}” de {dBR(it.match.data)}{it.match.recorrente?" (recorrente)":""}</p>
+        <p style={{margin:"4px 0 0 26px",fontSize:11,color:D.gold}}>{it.nivel==="certa"?"Igual a":"Mesmo valor, data próxima:"} “{it.match.descricao}” de {dBR(it.match.data)}{it.match.recorrente?" (recorrente)":""}{it.match.valorDiferente?`, lançado com ${fmtM(it.match.valor,currency)}`:""}</p>
+        {it.match.valorDiferente&&<label style={{display:"flex",alignItems:"center",gap:8,margin:"6px 0 0 26px",fontSize:12,color:D.text,cursor:"pointer"}}><input type="checkbox" checked={!!it.ajustar} onChange={e=>muda(i,{ajustar:e.target.checked,incluir:false})} style={{width:18,height:18,flexShrink:0}}/>Corrigir o lançado para {fmtM(it.valor,currency)}</label>}
       </div>)}
       {rep.length>0&&novos.length>0&&<p style={{fontSize:11,fontWeight:700,color:D.text2,margin:"6px 0 2px"}}>NOVOS</p>}
       {novos.map(({it,i})=><div key={i} style={{background:D.bg3,borderRadius:8,padding:"8px 10px",border:`1px solid ${D.border}`,opacity:it.incluir?1:0.5}}>
@@ -1640,6 +1642,7 @@ function RevisarImport({allData,profileId,itens,setItens,info,banco,bancos,catD,
         {it.mov?.alvo.startsWith("b:")&&(()=>{const b=bancos.find(x=>x.id===it.mov.alvo.slice(2)),t=acharOutraPonta(txsPerfil,{...it,bancoId:b?.id});return <p style={{margin:"4px 0 0 26px",fontSize:11,color:D.blue}}>{t?`Vou ligar com “${t.descricao}” de ${dBR(t.data)}, que já está em ${b?.nome}.`:`Lanço também a ${it.tipo==="despesa"?"entrada":"saída"} em ${b?.nome}.`}</p>;})()}
         {it.incluir&&(()=>{const s=sugestao(it);return s&&<button onClick={()=>escolher(i,it,"b:"+s.b.id)} style={{margin:"5px 0 0 26px",padding:"4px 8px",borderRadius:6,border:`1px solid ${D.blue}66`,background:"none",color:D.blue,cursor:"pointer",fontSize:11,textAlign:"left"}}>↔ Parece transferência: {s.b.nome} tem o mesmo valor em {dBR(s.t.data)}. Tocar para marcar</button>;})()}
         {it.descricaoOrig.toLowerCase()!==it.descricao.toLowerCase()&&<p style={{margin:"4px 0 0 26px",fontSize:10,color:D.text3,overflowWrap:"anywhere"}}>No extrato: {it.descricaoOrig}</p>}
+        {it.recorrenciaId&&<p style={{margin:"4px 0 0 26px",fontSize:11,color:D.purple}}>🔄 Conta como a recorrente “{it.recNome}” deste mês.</p>}
         {it.nivel==="outra"&&<p style={{margin:"4px 0 0 26px",fontSize:11,color:D.gold}}>⚠️ Igual a “{it.match.descricao}” em {bancos.find(b=>b.id===it.match.bancoId)?.nome||"outra conta"}. A conta escolhida acima está certa?</p>}
       </div>)}
     </div>
@@ -1649,7 +1652,7 @@ function RevisarImport({allData,profileId,itens,setItens,info,banco,bancos,catD,
     </div>
     <div style={{display:"flex",gap:8,justifyContent:"flex-end"}}>
       <Btn outline color={D.text3} onClick={onClose}>Cancelar</Btn>
-      <Btn color={D.green} disabled={!banco||!inc.length||faltaConta} onClick={onConfirmar}>{!banco?"Escolha a conta":faltaConta?"Escolha a conta do outro país":`Importar ${inc.length}`}</Btn>
+      {(()=>{const na=itens.filter(x=>x.ajustar).length;return <Btn color={D.green} disabled={!banco||(!inc.length&&!na)||faltaConta} onClick={onConfirmar}>{!banco?"Escolha a conta":faltaConta?"Escolha a conta do outro país":!inc.length&&na?`Corrigir ${na}`:`Importar ${inc.length}${na?` e corrigir ${na}`:""}`}</Btn>;})()}
     </div>
   </Modal>;
 }
@@ -1662,6 +1665,8 @@ function LancamentosTab({recAuto,ligarRecAuto,allData,editarTudo,data,setData,cu
   const [newCatD,setNewCatD]=useState("");const [newCatR,setNewCatR]=useState("");
   const [modalOrc,setModalOrc]=useState(false);const [orcForm,setOrcForm]=useState({});
   const [modalRec,setModalRec]=useState(false);const [recForm,setRecForm]=useState({});
+  const [quickAberto,setQuickAberto]=useState(()=>lsGet("quick_aberto")==="1");
+  const abrirQuick=()=>setQuickAberto(v=>{lsSet("quick_aberto",v?"0":"1");return !v;});
   const [quickValor,setQuickValor]=useState("");
   const [quickOrigem,setQuickOrigem]=useState("Conta Corrente");
   const [quickCat,setQuickCat]=useState("Outros");
@@ -1799,7 +1804,8 @@ ${paginas}
       const doTipo=data.bancos.filter(b=>(b.tipo==="cartão")===!!info.fatura);
       const banco=sugerirBanco(cabec,doTipo.length?doTipo:data.bancos);
       const cat=criarCategorizador(data.transacoes,{ignorar:CAT_INTERNAS});
-      const itens=txs.map(t=>{const c=cat(t,t.tipo==="receita"?catR:catD);return {...t,categoria:c||catPadrao(t.tipo),autoCat:!!c};});
+      const apelido=criarApelidos(data.transacoes);
+      const itens=txs.map(t=>{const c=cat(t,t.tipo==="receita"?catR:catD),nome=apelido(t);return {...t,...(nome?{descricao:nome}:{}),categoria:c||catPadrao(t.tipo),autoCat:!!c};});
       setImpInfo({arquivo:file.name,pdf:ehPDF,conf:info.conf||null,fatura:!!info.fatura,ignoradas:info.ignoradas||[]});
       setImpBanco(banco);setImpItens(marcarImport(itens,banco));
     }catch(err){
@@ -1810,7 +1816,7 @@ ${paginas}
   // Repetido (certo ou provável) entra DESMARCADO; igual em outra conta é só aviso.
   // `antes` = preserva a escolha manual de quem não mudou de situação.
   function marcarImport(itens,banco,antes){
-    return conciliar(itens,data.transacoes,banco).map((n,i)=>({...n,
+    return casarRecorrencias(conciliar(itens,data.transacoes,banco),data.recorrencias,data.transacoes,banco).map((n,i)=>({...n,ajustar:false,
       incluir:antes&&antes[i].nivel===n.nivel?antes[i].incluir:!(n.nivel==="certa"||n.nivel==="provavel")}));
   }
   function inverterTipo(quais){ // Set de índices, ou null = todos
@@ -1822,7 +1828,7 @@ ${paginas}
     }),impBanco,arr));
   }
   function confirmarImport(){
-    const itens=impItens.filter(i=>i.incluir);
+    const itens=impItens.filter(i=>i.incluir||i.ajustar);
     if(!itens.length||!impBanco)return;
     const op={uid,rotulos:Object.fromEntries(PROFILES.map(p=>[p.id,p.label]))};
     const r=aplicarImportacao(allData,profileId,impBanco,itens,op); // só para o resumo
@@ -1831,11 +1837,12 @@ ${paginas}
     setImpItens(null);setImpInfo(null);
     // Vai para o mês mais recente importado: sem isto, extrato de outro mês
     // entrava certo e parecia ter sumido.
-    const chaves=Object.keys(r.meses).sort(),[a,m]=chaves[chaves.length-1].split("-").map(Number),idx=(a-ANO_ATUAL)*12+m-1;
-    if(MESES_OPC.includes(idx))setMes(idx);
+    const chaves=Object.keys(r.meses).sort();
+    if(chaves.length){const [a,m]=chaves[chaves.length-1].split("-").map(Number),idx=(a-ANO_ATUAL)*12+m-1;if(MESES_OPC.includes(idx))setMes(idx);}
     alert([`✅ ${r.novos} lançamento${r.novos!==1?"s":""} importado${r.novos!==1?"s":""}.`,
       chaves.map(k=>`${k.split("-").reverse().join("/")}: ${r.meses[k]}`).join("\n"),
       r.pontas?`↔ ${r.pontas} transferência${r.pontas!==1?"s":""} lançada${r.pontas!==1?"s":""} também na outra conta.`:"",
+      r.ajustados?`✏️ ${r.ajustados} valor${r.ajustados!==1?"es corrigidos":" corrigido"} pelo do banco.`:"",
       r.ligadas?`↔ ${r.ligadas} ligada${r.ligadas!==1?"s":""} a lançamento que já existia na outra conta.`:""].filter(Boolean).join("\n\n"));
   }
   function saveOrc(){
@@ -1883,7 +1890,8 @@ ${paginas}
       onClose={()=>{setImpItens(null);setImpInfo(null);}} onConfirmar={confirmarImport}/>}
 
     <Card style={{border:`1px solid ${D.gold}44`}}>
-      <p style={{fontSize:13,fontWeight:700,color:D.gold,marginBottom:8}}>⚡ Lançamento rápido — caiu no banco</p>
+      <button onClick={abrirQuick} aria-expanded={quickAberto} style={{display:"flex",justifyContent:"space-between",alignItems:"center",width:"100%",background:"none",border:"none",cursor:"pointer",padding:0,marginBottom:quickAberto?8:0,fontSize:13,fontWeight:700,color:D.gold,textAlign:"left"}}><span>⚡ Lançamento rápido — caiu no banco</span><span style={{fontSize:11}}>{quickAberto?"▲ fechar":"▼ abrir"}</span></button>
+      {quickAberto&&<>
       <div style={{display:"flex",gap:4,marginBottom:8}}>
         {["despesa","receita"].map(t=><button key={t} onClick={()=>setQuickTipo(t)} style={{flex:1,padding:"6px",borderRadius:8,border:"none",cursor:"pointer",fontSize:12,fontWeight:quickTipo===t?700:400,background:quickTipo===t?(t==="despesa"?D.red:D.green):"transparent",color:quickTipo===t?"#fff":D.text3}}>{t==="despesa"?"↓ Saída":"↑ Entrada"}</button>)}
       </div>
@@ -1902,25 +1910,28 @@ ${paginas}
       <label style={{fontSize:12,color:D.text3,display:"block",marginBottom:8}}>Descrição (opcional)
         <input value={quickDesc} onChange={e=>setQuickDesc(e.target.value)} onKeyDown={e=>e.key==="Enter"&&saveQuick()} placeholder="Ex: Woolworths, Uber…" style={{marginTop:4}}/>
       </label>
-      <label style={{fontSize:12,color:D.text3,display:"block",marginBottom:8}}>Categoria
+      <div style={{display:"grid",gridTemplateColumns:data.bancos.length>0?"1fr 1fr":"1fr",gap:8,marginBottom:8}}>
+      <label style={{fontSize:12,color:D.text3,display:"block",minWidth:0}}>Categoria
         <select value={quickCat} onChange={e=>setQuickCat(e.target.value)} style={{marginTop:4}}>
           {ordCat(quickTipo==="receita"?catR:catD).map(c=><option key={c}>{c}</option>)}
         </select>
       </label>
-      {data.bancos.length>0&&<label style={{fontSize:12,color:D.text3,display:"block",marginBottom:8}}>Banco
+      {data.bancos.length>0&&<label style={{fontSize:12,color:D.text3,display:"block",minWidth:0}}>Banco
         <select value={quickBanco||data.bancos[0].id} onChange={e=>setQuickBanco(e.target.value)} style={{marginTop:4}}>{data.bancos.map(b=><option key={b.id} value={b.id}>{b.nome}</option>)}</select>
         <span style={{fontSize:10,color:D.text3}}>data de hoje: {hoje.toLocaleDateString("pt-BR")}</span>
       </label>}
+      </div>
       <Btn onClick={saveQuick} color={D.gold} style={{width:"100%"}}>Lançar agora</Btn>
+      </>}
     </Card>
 
-    <div style={{display:"flex",gap:8,flexWrap:"wrap"}}>
+    <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(150px,1fr))",gap:8}}>
       <Btn onClick={()=>{setModal("tx");setForm({});}}>+ Lançamento completo</Btn>
-      <Btn onClick={()=>setShowNF(true)} color={D.blue} outline sm>📷 Nota Fiscal c/ IA</Btn>
-      <Btn onClick={abrirImport} disabled={impLendo} color={D.green} outline sm>{impLendo?"Lendo arquivo…":"📥 Importar extrato (PDF, OFX, CSV)"}</Btn>
-      <Btn onClick={()=>{setModalOrc(true);setOrcForm({});}} color={D.gold} outline sm>🎯 Orçamento</Btn>
-      <Btn onClick={()=>{setModalRec(true);setRecForm({});}} color={D.purple} outline sm>🔄 Recorrência</Btn>
-      {nfsComNF.length>0&&<Btn onClick={()=>setShowExtratoNF(true)} color={D.green} outline sm>🧾 NFs para IR ({nfsComNF.length})</Btn>}
+      <Btn onClick={abrirImport} disabled={impLendo} outline>{impLendo?"Lendo arquivo…":"📥 Importar extrato"}</Btn>
+      <Btn onClick={()=>setShowNF(true)} color={D.text2} outline sm>📷 Nota fiscal com IA</Btn>
+      <Btn onClick={()=>{setModalOrc(true);setOrcForm({});}} color={D.text2} outline sm>🎯 Orçamento</Btn>
+      <Btn onClick={()=>{setModalRec(true);setRecForm({});}} color={D.text2} outline sm>🔄 Nova recorrência</Btn>
+      {nfsComNF.length>0&&<Btn onClick={()=>setShowExtratoNF(true)} color={D.text2} outline sm>🧾 Notas para IR ({nfsComNF.length})</Btn>}
     </div>
     <input ref={impRef} type="file" accept=".pdf,.ofx,.csv,.txt,application/pdf,text/csv" onChange={lerArquivo} style={{display:"none"}}/>
 
@@ -1957,18 +1968,6 @@ ${paginas}
         </tr>)}</tbody>
       </table>
       <p style={{fontSize:11,color:D.text3,marginTop:6}}>Total: <strong style={{color:D.red}}>{fmtM(nfsComNF.reduce((a,b)=>a+b.valor,0),currency)}</strong></p></div>
-    </Card>}
-
-    {data.recorrencias?.length>0&&<Card>
-      <p style={{fontSize:13,fontWeight:700,color:D.text,marginBottom:8}}>🔄 Recorrentes</p>
-      <label style={{display:"flex",alignItems:"center",gap:10,padding:"8px 10px",marginBottom:8,borderRadius:8,border:`1px solid ${recAuto?D.green+"66":D.border2}`,cursor:"pointer"}}>
-        <input type="checkbox" checked={!!recAuto} onChange={e=>ligarRecAuto(e.target.checked)} style={{width:20,height:20,flexShrink:0}}/>
-        <span style={{fontSize:12,color:D.text}}>Lançar automaticamente no dia<span style={{display:"block",fontSize:11,color:D.text3}}>{recAuto?`Ligado desde ${recAuto.split("-").reverse().join("/")}, nos três países.`:"Desligado: o app só mostra a lista para você confirmar."}</span></span>
-      </label>
-      {data.recorrencias.map(r=><div key={r.id} style={{display:"flex",justifyContent:"space-between",alignItems:"center",padding:"7px 10px",background:D.bg3,borderRadius:8,fontSize:12,marginBottom:4}}>
-        <span style={{color:D.text2}}>{r.descricao} <span style={{color:D.text3,fontSize:10}}>{r.frequencia==="semanal"?`toda ${["dom","seg","ter","qua","qui","sex","sáb"][r.diaSemana!=null?r.diaSemana:1]}`:r.frequencia==="quinzenal"?`a cada 2 sem · ${["dom","seg","ter","qua","qui","sex","sáb"][r.diaSemana!=null?r.diaSemana:1]}`:`dia ${r.dia}`}</span></span>
-        <div style={{display:"flex",gap:8,alignItems:"center"}}><span style={{fontWeight:700,color:r.tipo==="receita"?D.green:D.red}}>{r.tipo==="receita"?"+":"-"}{fmtM(r.valor,currency)}</span><button onClick={()=>{setRecForm({editId:r.id,tipo:r.tipo,descricao:r.descricao,valor:String(r.valor),categoria:r.categoria,frequencia:r.frequencia||"mensal",dia:r.dia,diaSemana:r.diaSemana,inicio:r.inicio||"",bancoId:r.bancoId});setModalRec(true);}} style={{border:"none",background:"none",cursor:"pointer",color:D.text3,fontSize:12}}>✏️</button><button onClick={()=>setData(d=>({...d,recorrencias:(d.recorrencias||[]).filter(x=>x.id!==r.id)}))} style={{border:"none",background:"none",cursor:"pointer",color:D.red,fontSize:12}}>🗑</button></div>
-      </div>)}
     </Card>}
 
     {data.bancos.length===0&&<div style={{background:D.red+"22",border:`1px solid ${D.red}44`,borderRadius:10,padding:"10px 14px",fontSize:12,color:D.red}}>⚠️ Cadastre um banco primeiro.</div>}
@@ -2025,6 +2024,18 @@ ${paginas}
         </div>
       </Modal>;
     })()}
+    {data.recorrencias?.length>0&&<Card>
+      <p style={{fontSize:13,fontWeight:700,color:D.text,marginBottom:8}}>🔄 Recorrentes</p>
+      <label style={{display:"flex",alignItems:"center",gap:10,padding:"8px 10px",marginBottom:8,borderRadius:8,border:`1px solid ${recAuto?D.green+"66":D.border2}`,cursor:"pointer"}}>
+        <input type="checkbox" checked={!!recAuto} onChange={e=>ligarRecAuto(e.target.checked)} style={{width:20,height:20,flexShrink:0}}/>
+        <span style={{fontSize:12,color:D.text}}>Lançar automaticamente no dia<span style={{display:"block",fontSize:11,color:D.text3}}>{recAuto?`Ligado desde ${recAuto.split("-").reverse().join("/")}, nos três países.`:"Desligado: o app só mostra a lista para você confirmar."}</span></span>
+      </label>
+      {data.recorrencias.map(r=><div key={r.id} style={{display:"flex",justifyContent:"space-between",alignItems:"center",padding:"7px 10px",background:D.bg3,borderRadius:8,fontSize:12,marginBottom:4}}>
+        <span style={{color:D.text2}}>{r.descricao} <span style={{color:D.text3,fontSize:10}}>{r.frequencia==="semanal"?`toda ${["dom","seg","ter","qua","qui","sex","sáb"][r.diaSemana!=null?r.diaSemana:1]}`:r.frequencia==="quinzenal"?`a cada 2 sem · ${["dom","seg","ter","qua","qui","sex","sáb"][r.diaSemana!=null?r.diaSemana:1]}`:`dia ${r.dia}`}</span></span>
+        <div style={{display:"flex",gap:8,alignItems:"center"}}><span style={{fontWeight:700,color:r.tipo==="receita"?D.green:D.red}}>{r.tipo==="receita"?"+":"-"}{fmtM(r.valor,currency)}</span><button onClick={()=>{setRecForm({editId:r.id,tipo:r.tipo,descricao:r.descricao,valor:String(r.valor),categoria:r.categoria,frequencia:r.frequencia||"mensal",dia:r.dia,diaSemana:r.diaSemana,inicio:r.inicio||"",bancoId:r.bancoId});setModalRec(true);}} style={{border:"none",background:"none",cursor:"pointer",color:D.text3,fontSize:12}}>✏️</button><button onClick={()=>setData(d=>({...d,recorrencias:(d.recorrencias||[]).filter(x=>x.id!==r.id)}))} style={{border:"none",background:"none",cursor:"pointer",color:D.red,fontSize:12}}>🗑</button></div>
+      </div>)}
+    </Card>}
+
     {modal==="tx"&&<Modal title={form.editId?"Editar":"Novo lançamento completo"} onClose={()=>setModal(null)}>
       <label style={{fontSize:12,color:D.text3}}>Tipo<select value={form.tipo||"despesa"} onChange={e=>setForm(f=>({...f,tipo:e.target.value}))} style={{marginTop:4}}><option value="despesa">Despesa</option><option value="receita">Receita</option></select></label>
       <label style={{fontSize:12,color:D.text3}}>Descrição<input value={form.descricao||""} onChange={e=>setForm(f=>({...f,descricao:e.target.value}))} style={{marginTop:4}}/></label>
@@ -4108,6 +4119,7 @@ function AnaliseTab({data,setData,investimentos:investimentosTodos,profileId,mar
         </div>}
 
         <div style={{display:"flex",flexDirection:"column",gap:12}}>
+          {sugestoes.acoes?.length>0&&<SeloIA/>}
           {sugestoes.acoes?.map((a,i)=><div key={i} style={{background:D.bg3,borderRadius:12,padding:"14px 16px",border:`1px solid ${a.recomendacao==="Compra Forte"?D.green+"55":a.recomendacao==="Compra"?D.blue+"44":D.border}`}}>
             <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-start",marginBottom:8,flexWrap:"wrap",gap:8}}>
               <div style={{display:"flex",gap:8,alignItems:"center",flexWrap:"wrap"}}>
@@ -4163,6 +4175,7 @@ function AnaliseTab({data,setData,investimentos:investimentosTodos,profileId,mar
         <p style={{color:D.text3,fontSize:11,marginTop:4}}>Buscando preço real e notícias recentes</p>
       </div>}
       {relatorio&&<div style={{display:"flex",flexDirection:"column",gap:12}}>
+        <SeloIA/>
         {/* Header */}
         <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-start",flexWrap:"wrap",gap:8}}>
           <div>
@@ -4257,6 +4270,7 @@ function AnaliseTab({data,setData,investimentos:investimentosTodos,profileId,mar
       {!carteirAnalise&&!carteiraLoading&&<p style={{fontSize:12,color:D.text3}}>Análise profunda da sua carteira com recomendações personalizadas, ativos para adicionar/remover e alocação ideal.</p>}
 
       {carteirAnalise&&<div style={{display:"flex",flexDirection:"column",gap:10}}>
+        <SeloIA/>
         {/* Score carteira */}
         <div style={{display:"flex",gap:10,flexWrap:"wrap"}}>
           <div style={{flex:1,minWidth:150,background:D.bg3,borderRadius:10,padding:"12px 14px"}}>
@@ -4513,6 +4527,7 @@ function AnaliseTab({data,setData,investimentos:investimentosTodos,profileId,mar
         <Btn sm color={D.purple} onClick={avaliarRisco} disabled={riscoLoading}>{riscoLoading?"Avaliando...":"Avaliar"}</Btn>
       </div>
       {notaRisco?<div>
+        <SeloIA/>
         <div style={{display:"flex",alignItems:"center",gap:12,marginBottom:10}}>
           <div style={{width:56,height:56,borderRadius:"50%",display:"flex",alignItems:"center",justifyContent:"center",background:notaRisco.nota>=7?D.green+"22":notaRisco.nota>=4?D.gold+"22":D.red+"22",border:`2px solid ${notaRisco.nota>=7?D.green:notaRisco.nota>=4?D.gold:D.red}`,fontSize:18,fontWeight:700,color:notaRisco.nota>=7?D.green:notaRisco.nota>=4?D.gold:D.red}}>{notaRisco.nota}</div>
           <div><p style={{margin:0,fontSize:15,fontWeight:700,color:D.text}}>{notaRisco.perfil}</p><p style={{margin:"2px 0 0",fontSize:12,color:D.text3}}>{notaRisco.descricao}</p></div>
@@ -4531,6 +4546,7 @@ function AnaliseTab({data,setData,investimentos:investimentosTodos,profileId,mar
         {compData.length>0&&<Btn sm color={D.red} outline onClick={()=>{setCompList([]);setCompData([]);}}>Limpar</Btn>}
       </div>
       {compList.length>0&&<div style={{display:"flex",gap:6,flexWrap:"wrap",marginBottom:8}}>{compList.map(t=><span key={t} style={{display:"flex",alignItems:"center",gap:4,background:D.blue+"22",color:D.blue,borderRadius:16,padding:"3px 10px",fontSize:12,fontWeight:600,border:`1px solid ${D.blue}44`}}>{t}<button onClick={()=>{setCompList(p=>p.filter(x=>x!==t));setCompData(p=>p.filter(x=>x.ticker!==t));}} style={{border:"none",background:"none",cursor:"pointer",color:D.blue,padding:0}}>✕</button></span>)}</div>}
+      {compData.length>=2&&<SeloIA/>}
       {compData.length>=2&&<div style={{overflowX:"auto"}}>
         <table style={{width:"100%",borderCollapse:"collapse",fontSize:12,minWidth:360}}>
           <thead><tr style={{background:D.bg3}}>
@@ -4565,6 +4581,7 @@ function AnaliseTab({data,setData,investimentos:investimentosTodos,profileId,mar
 
         {/* Análise de impacto */}
         {newsImpact[ticker]&&<div style={{marginBottom:8,padding:"10px 14px",background:D.bg3,borderRadius:10,border:`1px solid ${newsImpact[ticker].tendencia==="alta"?D.green+"44":newsImpact[ticker].tendencia==="baixa"?D.red+"44":D.border}`}}>
+        <SeloIA/>
           <div style={{display:"flex",gap:8,flexWrap:"wrap",marginBottom:6}}>
             <Badge color={newsImpact[ticker].tendencia==="alta"?D.green:newsImpact[ticker].tendencia==="baixa"?D.red:D.text3}>
               {newsImpact[ticker].tendencia==="alta"?"▲ Tendência Alta":newsImpact[ticker].tendencia==="baixa"?"▼ Tendência Baixa":"→ Lateral"}
@@ -5851,7 +5868,7 @@ function AppInner(){
   return <>
     <style>{GS}</style><style>{GS2}</style>
     <div style={{maxWidth:780,margin:"0 auto",padding:"0.75rem 1rem 4rem",minHeight:"100vh"}}>
-      <div style={{display:"flex",flexDirection:"column",gap:10,marginBottom:"1rem",padding:"0.75rem 1rem",background:"rgba(13,19,36,0.72)",backdropFilter:"blur(18px) saturate(1.3)",WebkitBackdropFilter:"blur(18px) saturate(1.3)",borderRadius:16,border:"1px solid rgba(148,163,184,0.14)",borderTop:"1px solid rgba(255,255,255,0.10)",position:"sticky",top:8,zIndex:50}}>
+      <div className="topo" style={{display:"flex",flexDirection:"column",gap:8,marginBottom:"0.75rem",padding:"0.65rem 0.8rem",background:"rgba(13,19,36,0.72)",backdropFilter:"blur(18px) saturate(1.3)",WebkitBackdropFilter:"blur(18px) saturate(1.3)",borderRadius:16,border:"1px solid rgba(148,163,184,0.14)",borderTop:"1px solid rgba(255,255,255,0.10)"}}>
         <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",width:"100%"}}>
           <div style={{display:"flex",alignItems:"center",gap:10}}>
           <img src="/logo.svg" alt="logo" style={{width:34,height:34,borderRadius:9,filter:`drop-shadow(0 0 8px ${D.green}66)`}}/>
@@ -5861,7 +5878,7 @@ function AppInner(){
         </div>
         <div style={{display:"flex",gap:6,alignItems:"center",flexWrap:"wrap",width:"100%",justifyContent:"space-between"}}>
           <div style={{display:"flex",gap:4,alignItems:"center"}}>
-          {PROFILES.map(p=>{const aberto=mercadoAberto(p.id);const corBola=aberto===true?D.green:aberto===false?D.text3:"transparent";return <button key={p.id} onClick={()=>setProfileId(p.id)} title={aberto===true?"Mercado aberto":aberto===false?"Mercado fechado":""} style={{padding:"5px 12px",borderRadius:20,fontSize:12,cursor:"pointer",fontWeight:profileId===p.id?700:400,background:profileId===p.id?D.green:"transparent",color:profileId===p.id?"#000":D.text3,border:`1px solid ${profileId===p.id?D.green:D.border}`,display:"inline-flex",alignItems:"center",gap:6}}><span style={{width:7,height:7,borderRadius:"50%",background:corBola,boxShadow:aberto===true?`0 0 5px ${D.green}`:"none",flexShrink:0}}/>{p.label}</button>;})}
+          {PROFILES.map(p=>{const aberto=mercadoAberto(p.id);const corBola=aberto===true?D.green:aberto===false?D.text3:"transparent";return <button key={p.id} onClick={()=>setProfileId(p.id)} title={aberto===true?"Mercado aberto":aberto===false?"Mercado fechado":""} style={{padding:"5px 9px",borderRadius:20,fontSize:12,cursor:"pointer",fontWeight:profileId===p.id?700:400,background:profileId===p.id?D.green:"transparent",color:profileId===p.id?"#000":D.text3,border:`1px solid ${profileId===p.id?D.green:D.border}`,display:"inline-flex",alignItems:"center",gap:6}}><span style={{width:7,height:7,borderRadius:"50%",background:corBola,boxShadow:aberto===true?`0 0 5px ${D.green}`:"none",flexShrink:0}}/>{p.label}</button>;})}
           </div>
           <div style={{display:"flex",gap:6,alignItems:"center"}}>
           <button title="Exportar dados (.json)" onClick={exportar} style={{padding:"5px 10px",borderRadius:16,fontSize:11,cursor:"pointer",background:"transparent",border:`1px solid ${D.border}`,color:D.text3}}>⬇️</button>
@@ -5873,9 +5890,9 @@ function AppInner(){
         </div>
       </div>
 
-      <div style={{display:"flex",gap:2,marginBottom:"1.25rem",background:D.card,borderRadius:12,padding:4,border:`1px solid ${D.border}`,overflowX:"auto"}}>
-        {TABS.map((t,i)=><button key={t} onClick={()=>setTab(i)} style={{display:"flex",alignItems:"center",gap:4,padding:"7px 9px",borderRadius:9,fontSize:11,cursor:"pointer",border:"none",background:tab===i?`linear-gradient(135deg,${D.green},#06b6d4)`:"transparent",color:tab===i?"#04120a":D.text3,fontWeight:tab===i?800:500,whiteSpace:"nowrap",flexShrink:0,boxShadow:tab===i?`0 2px 14px ${D.green}55`:"none"}}><span style={{fontSize:12}}>{TAB_ICONES[i]}</span>{t}</button>)}
-      </div>
+      <nav className="abas" style={{marginBottom:"1rem",background:D.card,borderRadius:12,padding:4,border:`1px solid ${D.border}`}}>
+        {TABS.map((t,i)=><button key={t} className="aba" onClick={()=>setTab(i)} style={{display:"flex",alignItems:"center",gap:3,borderRadius:9,cursor:"pointer",border:"none",background:tab===i?`linear-gradient(135deg,${D.green},#06b6d4)`:"transparent",color:tab===i?"#04120a":D.text3,fontWeight:tab===i?800:500,whiteSpace:"nowrap",flexShrink:0,boxShadow:tab===i?`0 2px 14px ${D.green}55`:"none"}}><span style={{fontSize:14}}>{TAB_ICONES[i]}</span><span>{t}</span></button>)}
+      </nav>
 
       {(tab===2||tab===3)&&<div style={{display:"flex",alignItems:"center",gap:8,marginBottom:"1rem"}}>
         <span style={{fontSize:12,color:D.text3}}>Mês:</span>
