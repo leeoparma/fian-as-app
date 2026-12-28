@@ -232,7 +232,7 @@ export function semFotos(all){
 // meses.
 //
 // A defesa não é lembrar de não fazer: é tornar impossível. Todo dado de
-// MERCADO carrega de onde veio, e a trava no salvarComRetry REMOVE o que não
+// MERCADO carrega de onde veio, e a trava no sanitizarParaNuvem REMOVE o que não
 // tiver fonte reconhecida — mesmo padrão da trava de base64, sanitiza em vez
 // de abortar. Assim um caminho novo que esqueça de marcar é barrado na
 // gravação, não na revisão.
@@ -449,24 +449,7 @@ export function projetarFluxo({saldoHoje,hojeStr,dias=90,txs=[],recorrencias=[],
   return{diario,minimo:{...minimo,data:addDias(hojeStr,minimo.off)},d30:em(30),d60:em(60),d90:em(90)};
 }
 
-// ── Importação de extrato: marcação de duplicatas (conciliação) ──────────────
-// Duplicata = mesma data + mesmo tipo + mesmo valor (em centavos), contra os
-// lançamentos do MESMO banco (ou sem banco definido). Conta ocorrências:
-// se o extrato tem 2 pedágios iguais no dia e o app já tem 1, marca só 1.
-export function marcarDuplicatas(candidatas,existentes,bancoId){
-  const chave=t=>`${t.data}|${t.tipo}|${Math.round((t.valor||0)*100)}`;
-  const pool=new Map();
-  for(const t of (existentes||[])){
-    if(!t)continue;
-    if(bancoId&&t.bancoId&&t.bancoId!==bancoId)continue; // outro banco não conta
-    const k=chave(t);pool.set(k,(pool.get(k)||0)+1);
-  }
-  return (candidatas||[]).map(c=>{
-    const k=chave(c);const n=pool.get(k)||0;
-    if(n>0){pool.set(k,n-1);return {...c,dup:true};}
-    return {...c,dup:false};
-  });
-}
+// Duplicatas de importação: ver conciliar() em src/extrato.mjs
 
 // ── Push: agenda de avisos (próximos N dias) ─────────────────────────────────
 // Gera as linhas que o app grava em push_agenda: proventos agendados e contas
@@ -682,7 +665,8 @@ export function proventosDoAtivo(inv,dividendos,investimentos){
 // (+10) não aparece — por isso sobreviveu tanto tempo nesta base.
 // Estas duas são a ÚNICA forma; `_ymdC` faz o equivalente para data completa.
 export const mesDe=d=>String(d||"").slice(0,7);                       // "2026-08-01" → "2026-08"
-export const mesKeyDe=(ano,mesIdx)=>`${ano}-${String(mesIdx+1).padStart(2,"0")}`;  // (2026,7) → "2026-08"
+// (2026,7) → "2026-08" · índice fora de 0–11 atravessa o ano: (2027,-1) → "2026-12"
+export const mesKeyDe=(ano,mesIdx)=>`${ano+Math.floor(mesIdx/12)}-${String(((mesIdx%12)+12)%12+1).padStart(2,"0")}`;
 export const _mesKey=dt=>mesKeyDe(dt.getFullYear(),dt.getMonth());
 const _mesDe=mesDe;
 const _mesAnterior=m=>{const[y,mm]=m.split("-").map(Number);return mm===1?`${y-1}-12`:`${y}-${String(mm-1).padStart(2,"0")}`;};
@@ -934,6 +918,55 @@ export function pendentesRecorrenciaSW(rec,hojeStr,jaLancadas){
   return ocorrenciasSWAte(rec.inicio,rec.frequencia||"mensal",hojeStr)
     .filter(d=>!feitas.has(`${rec.id}|${d}`));
 }
+
+// ── Recorrências pessoais: o que falta lançar até hoje ───────────────────────
+// Substitui proximoLancamentoRec (28/12/2026), que só olhava o período ATUAL e
+// lançava no máximo UMA ocorrência por abertura. Consequências reais: ficar um
+// mês sem abrir o app perdia o lançamento para sempre; dia 31 nunca lançava em
+// mês de 30 dias; semanal não aberta naquela semana sumia.
+//
+// Só olha para FRENTE do último lançado (`rec.ultimoLanc`, ou a data mais
+// recente existente): buraco antigo pode ser algo que o usuário apagou.
+// `transacoes` serve também para não repetir o que ele já lançou à mão.
+export function pendentesRecorrencia(rec,transacoes,hojeStr){
+  if(!rec||!rec.id||rec.pausada||!(rec.valor>0))return [];
+  const freq=rec.frequencia||"mensal",txs=(transacoes||[]).filter(t=>t&&t.data);
+  const minhas=txs.filter(t=>t.recorrenciaId===rec.id).map(t=>t.data).sort();
+  const ultimo=[rec.ultimoLanc,minhas[minhas.length-1]].filter(Boolean).sort().pop()||null;
+  const [hy,hm,hd]=hojeStr.split("-").map(Number);
+  let datas;
+  if(rec.inicio)datas=ocorrenciasSWAte(rec.inicio,freq,hojeStr);
+  else if(freq==="mensal"){
+    const [y,m]=(ultimo||hojeStr).split("-").map(Number);
+    datas=ocorrenciasSWAte(_ymdC(_clampDia(y,m-1,rec.dia||1)),"mensal",hojeStr);
+    // _clampDia no 1º mês encurtaria o dia 31 para sempre: refaz mês a mês
+    datas=datas.map(d=>{const [a,b]=d.split("-").map(Number);return _ymdC(_clampDia(a,b-1,rec.dia||1));}).filter(d=>d<=hojeStr);
+  }else{
+    const alvo=rec.diaSemana!=null?+rec.diaSemana:1,dow=new Date(hy,hm-1,hd).getDay();
+    const desta=addDias(hojeStr,alvo-dow);          // o dia-alvo na semana de hoje (dom–sáb)
+    if(!ultimo)datas=desta<=hojeStr?[desta]:[];
+    else{
+      const [y,m,d]=ultimo.split("-").map(Number);
+      // reancora no dia da semana escolhido, na semana do último lançamento
+      datas=ocorrenciasSWAte(addDias(ultimo,alvo-new Date(y,m-1,d).getDay()),freq,hojeStr);
+    }
+  }
+  // Nunca lançada: não inventa passado. Um financiamento com 1ª parcela em 2023
+  // cadastrado hoje começa no mês em que foi CADASTRADO, não gera 36 lançamentos.
+  if(!ultimo){const piso=(rec.criadaEm||hojeStr).slice(0,7)+"-01";datas=datas.filter(d=>d>=piso);}
+  const perto=(a,b,n)=>Math.abs(_diaN(a)-_diaN(b))<=n;
+  const folga=freq==="semanal"?3:6;                 // data editada à mão ainda conta como a mesma ocorrência
+  const usadas=new Set();
+  return datas.filter(d=>{
+    if(ultimo&&d<=ultimo)return false;
+    if(freq==="mensal"?minhas.some(x=>mesDe(x)===mesDe(d)):minhas.some(x=>perto(x,d,folga)))return false;
+    const manual=txs.find(t=>!t.recorrenciaId&&!usadas.has(t)&&t.tipo===rec.tipo&&Math.round(t.valor*100)===Math.round(rec.valor*100)
+      &&(!t.bancoId||!rec.bancoId||t.bancoId===rec.bancoId)&&perto(t.data,d,3));
+    if(manual){usadas.add(manual);return false;}
+    return true;
+  });
+}
+const _diaN=s=>{const [a,m,d]=s.split("-").map(Number);return Date.UTC(a,m-1,d)/864e5;};
 
 // ── Relatório mensal ─────────────────────────────────────────────────────────
 // Fecha o mês: recebido/gasto, maiores gastos, renda fixa (rendimento do mês

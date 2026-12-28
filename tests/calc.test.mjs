@@ -12,7 +12,7 @@ import {
   totaisTransacoes,saldoBanco,parcelaValor,parcelaData,
   calcSaldos,calcDividas,totaisPorPessoa,
   salarioMensal,converteMoeda,taxaMensalSim,simularJuros,
-  semFotos,mesclarFotos,extraiFotosBase64,contemBase64,projetarFluxo,ocorrenciasRecorrencia,addDias,marcarDuplicatas,montarAgendaPush,compraAcao,vendaAcao,
+  semFotos,mesclarFotos,extraiFotosBase64,contemBase64,projetarFluxo,ocorrenciasRecorrencia,addDias,pendentesRecorrencia,montarAgendaPush,compraAcao,vendaAcao,
   ocorrenciasSWAte,pendentesRecorrenciaSW,relatorioMensal,compararMeses,serieGastoAcumulado,extratoComSaldo,
 rentabilidadeRF,serieRentabilidadeRF,composicaoAcoes,
 rentabilidadeAcoesDesdeInicio,ganhoAcoesEntreSnapshots,rentabilidadeAcoes,isRFAtivo,calcValorLiquidoRF,
@@ -27,6 +27,7 @@ grahamDefensivo,numeroGraham,precoTetoBazin,cagrLucro,checklistBuyAndHold,CHECKL
 tipoFii,metricasImovel,dyFii12m,tendenciaFii,filtraFii,FII_PADRAO,
 serieRendimentosFii,resumoRendimentosFii,serieRecortada,coberturaFfoFii,
 } from "../src/calc.mjs";
+import {conciliar} from "../src/extrato.mjs";
 
 const aprox=(a,b,tol=0.01)=>assert.ok(Math.abs(a-b)<=tol,`esperado ~${b}, veio ${a}`);
 
@@ -445,28 +446,28 @@ test("recorrência mensal dia 31: clampa fevereiro", ()=>{
 
 // ── Importação: duplicatas ───────────────────────────────────────────────────
 test("import: duplicata exata (data+valor+tipo, mesmo banco) é marcada", ()=>{
-  const r=marcarDuplicatas([{data:"2026-07-01",tipo:"despesa",valor:45.27}],[{data:"2026-07-01",tipo:"despesa",valor:45.27,bancoId:"b1"}],"b1");
+  const r=conciliar([{data:"2026-07-01",tipo:"despesa",valor:45.27}],[{data:"2026-07-01",tipo:"despesa",valor:45.27,bancoId:"b1"}],"b1");
   assert.equal(r[0].dup,true);
 });
 test("import: mesmo dia/valor mas tipo diferente NÃO é duplicata", ()=>{
-  const r=marcarDuplicatas([{data:"2026-07-01",tipo:"receita",valor:45.27}],[{data:"2026-07-01",tipo:"despesa",valor:45.27,bancoId:"b1"}],"b1");
+  const r=conciliar([{data:"2026-07-01",tipo:"receita",valor:45.27}],[{data:"2026-07-01",tipo:"despesa",valor:45.27,bancoId:"b1"}],"b1");
   assert.equal(r[0].dup,false);
 });
 test("import: consumo por contagem — 2 pedágios iguais, 1 já lançado → 1 dup + 1 novo", ()=>{
   const cands=[{data:"2026-07-01",tipo:"despesa",valor:8.9},{data:"2026-07-01",tipo:"despesa",valor:8.9}];
-  const r=marcarDuplicatas(cands,[{data:"2026-07-01",tipo:"despesa",valor:8.9,bancoId:"b1"}],"b1");
+  const r=conciliar(cands,[{data:"2026-07-01",tipo:"despesa",valor:8.9,bancoId:"b1"}],"b1");
   assert.deepEqual(r.map(x=>x.dup).sort(),[false,true]);
 });
 test("import: lançamento igual em OUTRO banco não bloqueia", ()=>{
-  const r=marcarDuplicatas([{data:"2026-07-01",tipo:"despesa",valor:45.27}],[{data:"2026-07-01",tipo:"despesa",valor:45.27,bancoId:"mastercard"}],"commbank");
+  const r=conciliar([{data:"2026-07-01",tipo:"despesa",valor:45.27}],[{data:"2026-07-01",tipo:"despesa",valor:45.27,bancoId:"mastercard"}],"commbank");
   assert.equal(r[0].dup,false);
 });
 test("import: lançamento manual SEM banco conta como duplicata (conservador)", ()=>{
-  const r=marcarDuplicatas([{data:"2026-07-01",tipo:"despesa",valor:45.27}],[{data:"2026-07-01",tipo:"despesa",valor:45.27,bancoId:null}],"commbank");
+  const r=conciliar([{data:"2026-07-01",tipo:"despesa",valor:45.27}],[{data:"2026-07-01",tipo:"despesa",valor:45.27,bancoId:null}],"commbank");
   assert.equal(r[0].dup,true);
 });
 test("import: centavos — 45.271 e 45.27 casam (arredonda a centavo)", ()=>{
-  const r=marcarDuplicatas([{data:"2026-07-01",tipo:"despesa",valor:45.271}],[{data:"2026-07-01",tipo:"despesa",valor:45.27,bancoId:"b1"}],"b1");
+  const r=conciliar([{data:"2026-07-01",tipo:"despesa",valor:45.271}],[{data:"2026-07-01",tipo:"despesa",valor:45.27,bancoId:"b1"}],"b1");
   assert.equal(r[0].dup,true);
 });
 
@@ -2593,4 +2594,41 @@ test("FII FFO: sem distribuição alguma na janela devolve null, não zero", ()=
   const r=coberturaFfoFii([{mes:"2025-12",valor:100}],[{mes:"2025-12",valor:0}]);
   assert.equal(r.cobertura_agregada_pct,null);
   assert.equal(r.alerta,null);
+});
+
+// ── Recorrências pessoais (28/12/2026) ───────────────────────────────────────
+const recM=(x={})=>({id:"r",tipo:"despesa",valor:100,frequencia:"mensal",dia:5,...x});
+const lanc=(data,x={})=>({id:data,recorrenciaId:"r",data,valor:100,tipo:"despesa",...x});
+test("recorrência: 3 meses sem abrir → lança os 3 que faltam", ()=>{
+  assert.deepEqual(pendentesRecorrencia(recM(),[lanc("2026-09-05")],"2026-12-28"),["2026-10-05","2026-11-05","2026-12-05"]);
+});
+test("recorrência: dia 31 lança no último dia do mês curto e volta ao 31", ()=>{
+  assert.deepEqual(pendentesRecorrencia(recM({dia:31}),[lanc("2027-01-31")],"2027-04-30"),["2027-02-28","2027-03-31","2027-04-30"]);
+  assert.deepEqual(pendentesRecorrencia(recM({dia:31}),[lanc("2026-09-30")],"2026-10-31"),["2026-10-31"]);
+});
+test("recorrência: sem histórico, só a do mês atual e só depois do dia", ()=>{
+  assert.deepEqual(pendentesRecorrencia(recM(),[],"2026-12-04"),[]);
+  assert.deepEqual(pendentesRecorrencia(recM(),[],"2026-12-05"),["2026-12-05"]);
+});
+test("recorrência: já lançado no mês (mesmo com data editada) não repete", ()=>{
+  assert.deepEqual(pendentesRecorrencia(recM(),[lanc("2026-12-02")],"2026-12-28"),[]);
+});
+test("recorrência: ocorrência apagada não volta (ultimoLanc)", ()=>{
+  assert.deepEqual(pendentesRecorrencia(recM({ultimoLanc:"2026-12-05"}),[],"2026-12-28"),[]);
+});
+test("recorrência: o que você lançou à mão (±3 dias, mesmo valor) não duplica", ()=>{
+  const manual={id:"m",data:"2026-11-07",valor:100,tipo:"despesa"};
+  assert.deepEqual(pendentesRecorrencia(recM(),[lanc("2026-10-05"),manual],"2026-12-28"),["2026-12-05"]);
+});
+test("recorrência: semanal e quinzenal recuperam as perdidas na fase certa", ()=>{
+  assert.deepEqual(pendentesRecorrencia(recM({frequencia:"semanal",diaSemana:1}),[lanc("2026-12-07")],"2026-12-28"),["2026-12-14","2026-12-21","2026-12-28"]);
+  assert.deepEqual(pendentesRecorrencia(recM({frequencia:"quinzenal",diaSemana:1}),[lanc("2026-11-30")],"2026-12-28"),["2026-12-14","2026-12-28"]);
+});
+test("recorrência: com primeira parcela, começa nela e não antes", ()=>{
+  assert.deepEqual(pendentesRecorrencia(recM({inicio:"2026-11-15",criadaEm:"2026-11-01"}),[],"2026-12-28"),["2026-11-15","2026-12-15"]);
+  assert.deepEqual(pendentesRecorrencia(recM({inicio:"2023-01-15"}),[],"2026-12-28"),["2026-12-15"]);
+  assert.deepEqual(pendentesRecorrencia(recM({inicio:"2027-01-15"}),[],"2026-12-28"),[]);
+});
+test("mesKeyDe atravessa a virada de ano nos dois sentidos", ()=>{
+  assert.equal(mesKeyDe(2027,-1),"2026-12");assert.equal(mesKeyDe(2027,-12),"2026-01");assert.equal(mesKeyDe(2026,12),"2027-01");assert.equal(mesKeyDe(2026,7),"2026-08");
 });

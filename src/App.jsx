@@ -11,7 +11,7 @@ import {
   semFotos, mesclarFotos, extraiFotosBase64, projetarFluxo,
   soAtivos, soEncerrados, encerrarInvestimento, casaProvento, proventosDoAtivo, valorMercado, mesclarSnapshot,
   validaInvestimento, corretagemDeCompra, valorAplicado, validaProvento, backfillVinculoProvento, mesDe, mesKeyDe,
-  resumoProventos, yieldCarteira, sanitizaFontes, marcaFonteLegado, limpaDyDeFonteDuvidosa, addDias, marcarDuplicatas, montarAgendaPush,
+  resumoProventos, yieldCarteira, sanitizaFontes, marcaFonteLegado, limpaDyDeFonteDuvidosa, addDias, montarAgendaPush, pendentesRecorrencia,
   compraAcao, vendaAcao, pendentesRecorrenciaSW, relatorioMensal, compararMeses, serieGastoAcumulado, extratoComSaldo,
   totalPagoFatura, calcFaturaPagamentos, posicaoRV,
 rentabilidadeRF, serieRentabilidadeRF, composicaoAcoes,
@@ -21,6 +21,8 @@ calcValorLiquidoRF,
 grahamDefensivo, numeroGraham, precoTetoBazin, checklistBuyAndHold, CHECKLIST_PADRAO, cagrLucro,
 filtraFii, FII_PADRAO, serieRendimentosFii, resumoRendimentosFii, serieRecortada, coberturaFfoFii,
 } from "./calc.mjs";
+import {decodificar,parseOFX,parseCSV,parsePDF,montarLinhas,criarCategorizador,sugerirBanco,conciliar,acharIgual} from "./extrato.mjs";
+import {criarSync,mesclar3} from "./sync.mjs";
 import {configurarNf, enfileirar, drenar, urlAssinada} from "./nfstore.mjs";
 
 // Chave pública VAPID (par gerado para este app; a privada é secret no Cloudflare)
@@ -76,7 +78,15 @@ const supa={
     const row=r?.[0];
     return row?row.updated_at:null; // null = conta sem dados na nuvem ainda
   },
-  async save(t,id,d){const resp=await fetch(`${SUPA_URL}/rest/v1/profiles`,{method:"POST",headers:{...supa.ah(t),"Prefer":"resolution=merge-duplicates"},body:JSON.stringify({id,data:d,updated_at:new Date().toISOString()})});if(!resp.ok){const e=new Error("Supabase save HTTP "+resp.status);e.status=resp.status;throw e;}},
+  // Devolve o updated_at REALMENTE gravado (~60 bytes): é ele que o motor de
+  // sincronização compara depois para saber se outro aparelho salvou.
+  async save(t,id,d){
+    const ts=new Date().toISOString();
+    const resp=await fetch(`${SUPA_URL}/rest/v1/profiles?select=updated_at`,{method:"POST",headers:{...supa.ah(t),"Prefer":"resolution=merge-duplicates,return=representation"},body:JSON.stringify({id,data:d,updated_at:ts})});
+    if(!resp.ok){const e=new Error("Supabase save HTTP "+resp.status);e.status=resp.status;throw e;}
+    const r=await resp.json().catch(()=>null);
+    return (Array.isArray(r)&&r[0]?.updated_at)||ts;
+  },
   // Backups automáticos (tabela public.backups — ver backups.sql)
   async backupInsert(t,data){const resp=await fetch(`${SUPA_URL}/rest/v1/backups`,{method:"POST",headers:supa.ah(t),body:JSON.stringify({data})});if(!resp.ok){const e=new Error("backup insert HTTP "+resp.status);e.status=resp.status;throw e;}},
   async backupList(t){const resp=await fetch(`${SUPA_URL}/rest/v1/backups?select=id,created_at&order=created_at.desc`,{headers:supa.ah(t)});if(!resp.ok){const e=new Error("backup list HTTP "+resp.status);e.status=resp.status;throw e;}return resp.json();},
@@ -87,7 +97,7 @@ const supa={
   async saveShared(codigo,d){await com401(async t=>{const r=await fetch(`${SUPA_URL}/rest/v1/rpc/save_shared`,{method:"POST",headers:supa.ah(t),body:JSON.stringify({p_codigo:codigo,p_data:d})});if(!r.ok){const e=new Error("save_shared HTTP "+r.status);e.status=r.status;throw e;}});},
 };
 
-// Token lido NA HORA (não preso em closure) — mesmo motivo de salvarComRetry.
+// Token lido NA HORA (não preso em closure) — mesmo motivo do com401.
 configurarNf({url:SUPA_URL,key:SUPA_KEY,getToken:async()=>lsGet("session")?.token||(await renovarSessao())?.token});
 
 const D={bg:"#0a0e1a",bg2:"#0f1629",bg3:"#151d35",card:"#111827",card2:"#1a2235",border:"#1e2d4a",border2:"#253352",green:"#00d084",red:"#ff4757",blue:"#3b82f6",gold:"#f59e0b",purple:"#8b5cf6",text:"#f1f5f9",text2:"#94a3b8",text3:"#64748b"};
@@ -146,27 +156,37 @@ async function sanitizarParaNuvem(id,dados){
   await enfileirar(id,fotos);                       // se JOGAR, o save aborta e a foto fica no perfil
   return limpo;
 }
-async function salvarComRetry(id,dados){
-  const t=lsGet("session")?.token;
-  if(!t)return;
-  const marcarLocal=()=>{try{lsSet(kAllProfilesTs(id),String(Date.now()));}catch{}};
+// Motor de sincronização (src/sync.mjs). Toda edição passa por
+// motor.registrar() — grava no aparelho e marca "pendente" NA HORA — e só depois
+// sobe. Ver o cabeçalho do sync.mjs para o bug que isto corrige.
+const motor=criarSync({
+  chaves:{dados:id=>kAllProfiles(id),ts:id=>kAllProfilesTs(id),base:id=>`sync_base:${id}`,pend:id=>`sync_pend:${id}`},
+  ls:{get:k=>lsGet(k),set:(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v));return true;}catch{return false;}},del:k=>localStorage.removeItem(k)},
+  nuvem:{
+    ts:async id=>{const v=await com401(t=>supa.loadTs(t,id));return v?parseSupaTs(v):null;},
+    load:async id=>{const r=await com401(t=>supa.load(t,id));if(!r)return null;const ts=parseSupaTs(r.__updated_at);delete r.__updated_at;return {data:r,ts};},
+    save:async(id,d)=>parseSupaTs(await com401(t=>supa.save(t,id,d))),
+  },
+  sanitizar:(id,d)=>sanitizarParaNuvem(id,d),
+  vazio:()=>EMPTY_ALL,
+  aoMesclar:(id,antes,junto)=>_aoMesclar(id,antes,junto),
+  aoEstado:e=>{
+    if(e==="disco")setSaveErro("A memória deste aparelho está cheia — não feche o app até aparecer \"salvo na nuvem\".");
+    _estadoSync=e;_estadoOuvintes.forEach(fn=>fn(e));
+  },
+});
+let _aoMesclar=()=>{};                             // o componente liga na montagem
+let _estadoSync="";const _estadoOuvintes=new Set(); // "" | pendente | salvando | salvo | disco
+async function salvarNuvem(id){
   try{
-    dados=await sanitizarParaNuvem(id,dados);
-    await supa.save(t,id,dados);
-    marcarLocal();setSaveErro("");_pendenteDeSalvar=false;
+    await motor.sincronizar(id);
+    _pendenteDeSalvar=false;setSaveErro("");
   }catch(e){
     _pendenteDeSalvar=true;
-    if(e?.status===401){
-      try{
-        const ns=await renovarSessao();
-        if(!ns)throw e;
-        await supa.save(ns.token,id,dados);
-        marcarLocal();setSaveErro("");
-      }catch(e2){setSaveErro("Não consegui salvar na nuvem (sessão). Seus dados estão seguros neste aparelho.");throw e2;}
-    }else{
-      setSaveErro("Não consegui salvar na nuvem — verifique a internet. Seus dados estão seguros neste aparelho.");
-      throw e;
-    }
+    setSaveErro(e?.status===401||/sem sess/.test(e?.message||"")
+      ?"Sua sessão venceu — saia e entre de novo. O que você lançou está guardado neste aparelho e sobe depois."
+      :"Ainda não subiu para a nuvem — verifique a internet. Está guardado neste aparelho e vou tentar de novo.");
+    throw e;
   }
 }
 // Vigia de gravação: se um save falhar, ninguém mais o repete sozinho — sem
@@ -191,8 +211,7 @@ function iniciarVigiaDeSalvamento(getSessionId){
     const id=getSessionId();
     if(!id){timer=setTimeout(tentar,ESPERAS[0]);return;}
     rodando=true;
-    const dados=lsGet(kAllProfiles(id));
-    try{if(dados)await salvarComRetry(id,dados);tentativa=0;falhas=0;}
+    try{await salvarNuvem(id);tentativa=0;falhas=0;}
     catch(erro){
       console.error("[vigia] falha ao salvar:",erro?.status,erro?.message||erro);
       tentativa=Math.min(tentativa+1,ESPERAS.length-1);
@@ -332,6 +351,10 @@ const IND_COMP=[
 ];
 
 const hoje=new Date(),MES_ATUAL=hoje.getMonth(),ANO_ATUAL=hoje.getFullYear();
+// Data de HOJE no fuso do aparelho, lida na hora. Era hoje.toISOString() — UTC:
+// em Sydney, antes das 11h, todo lançamento "de hoje" saía com a data de ONTEM;
+// e, com o app aberto há dias, com a data em que ele foi aberto.
+const hojeLocal=()=>_ymdC(new Date());
 // ⚠️ Mês de um lançamento se compara por STRING, NUNCA por new Date(data).
 // `new Date("2026-08-01")` é meia-noite UTC: em São Paulo (−3) e Nova York (−4)
 // vira 31/07 local e o lançamento do dia 1º cai no mês ANTERIOR. Medido em
@@ -342,6 +365,10 @@ const hoje=new Date(),MES_ATUAL=hoje.getMonth(),ANO_ATUAL=hoje.getFullYear();
 // equivalente para data completa. A defesa já existia nos dois e mesmo assim
 // não tinha sido aplicada aqui — ver a regra no CLAUDE.md.
 const mesKeyAtual=mesKeyDe(ANO_ATUAL,MES_ATUAL);
+// Seletor de mês: índice relativo a janeiro do ano corrente; negativo = ano
+// anterior (-1 = dez passado). Sem isto, em 1º/jan todo o ano anterior sumia da tela.
+const MESES_OPC=Array.from({length:24},(_,k)=>k-12);
+const rotuloMes=(i,curto)=>{const m=MESES[((i%12)+12)%12];return `${curto?m.slice(0,3):m} ${ANO_ATUAL+Math.floor(i/12)}`;};
 const EMPTY={transacoes:[],faturas:[],investimentos:[],metas:[],bancos:[],orcamentos:[],recorrencias:[],dividendos:[],proventosAgendados:[],watchlist:[],alertas:[],historico:[],aporteMensal:0,salario:null,catD:[...CAT_D_DEF],catR:[...CAT_R_DEF]};
 const EMPTY_ALL={br:{...EMPTY},au:{...EMPTY}};
 const lsGet=k=>{try{const v=localStorage.getItem(k);return v?JSON.parse(v):null;}catch{return null;}};
@@ -378,83 +405,27 @@ const fmtM=(v,cur="R$")=>cur+" "+Number(v||0).toLocaleString("pt-BR",{minimumFra
 const fmtPct=v=>v!=null?Number(v).toFixed(2)+"%":"—";
 
 // ===== IMPORTAÇÃO DE EXTRATO (OFX / CSV) =====
-function _splitCSVLine(line,sep){const out=[];let cur="";let inQ=false;for(let i=0;i<line.length;i++){const c=line[i];if(c==='"'){inQ=!inQ;continue;}if(c===sep&&!inQ){out.push(cur);cur="";continue;}cur+=c;}out.push(cur);return out;}
-function parseOFX(text){
-  const txs=[];
-  const blocks=text.split(/<STMTTRN>/i).slice(1);
-  for(const b of blocks){
-    const get=tag=>{const m=b.match(new RegExp("<"+tag+">([^<\\r\\n]*)","i"));return m?m[1].trim():"";};
-    const dtRaw=get("DTPOSTED");const valorRaw=get("TRNAMT");
-    const nm=get("NAME");const mm=get("MEMO");
-    let desc=[nm,mm].filter(Boolean).join(" - ")||"Sem descrição";
-    if(nm&&mm&&mm.toUpperCase().includes(nm.toUpperCase()))desc=mm; // evita duplicar
-    if(!valorRaw||!dtRaw)continue;
-    const data=`${dtRaw.slice(0,4)}-${dtRaw.slice(4,6)}-${dtRaw.slice(6,8)}`;
-    const num=parseFloat(valorRaw.replace(",","."));
-    if(isNaN(num))continue;
-    txs.push({data,descricao:desc,valor:Math.abs(num),tipo:num>0?"receita":"despesa"});
-  }
-  return txs;
-}
-function parseCSV(text){
-  const txs=[];
-  const lines=text.split(/\r?\n/).filter(l=>l.trim());
-  if(!lines.length)return txs;
-  const sep=(lines[0].match(/;/g)||[]).length>0?";":",";
-  const cols=_splitCSVLine(lines[0],sep).map(c=>c.toLowerCase().trim());
-  const hasHeader=/data|date|valor|amount|hist|desc|narration|lan[çc]amento/i.test(lines[0])&&!/^\d/.test(lines[0].trim());
-  let iData,iDesc,iValor;
-  if(hasHeader){
-    iData=cols.findIndex(c=>/data|date/.test(c));
-    iDesc=cols.findIndex(c=>/desc|hist|memo|detalhe|narration|transaction|lan[çc]amento|movimenta|estabelec|favorecido|benefici/i.test(c));
-    iValor=cols.findIndex(c=>/valor|amount|montante/.test(c));
-    if(iData<0)iData=0;if(iDesc<0)iDesc=1;if(iValor<0)iValor=cols.length-1;
-  }else{
-    // CSV sem cabeçalho (ex: CommBank "Data,Valor,Descrição,Saldo") — detecta colunas pela natureza
-    const first=_splitCSVLine(lines[0],sep).map(c=>c.trim());
-    iData=first.findIndex(c=>/^\d{1,2}\/\d{1,2}\/\d{4}$|^\d{4}-\d{2}-\d{2}/.test(c));
-    if(iData<0)iData=0;
-    const isNum=s=>/^-?\$?[\d.,]+$/.test(s.replace(/\s/g,""))&&/\d/.test(s);
-    iValor=-1;for(let k=0;k<first.length;k++){if(k===iData)continue;if(isNum(first[k])){iValor=k;break;}}
-    if(iValor<0)iValor=1;
-    let melhor=-1,maxLetras=0;
-    for(let k=0;k<first.length;k++){if(k===iData||k===iValor)continue;const letras=(first[k].match(/[a-zA-Z]/g)||[]).length;if(letras>maxLetras){maxLetras=letras;melhor=k;}}
-    iDesc=melhor>=0?melhor:2;
-  }
-  const start=hasHeader?1:0;
-  for(let i=start;i<lines.length;i++){
-    const parts=_splitCSVLine(lines[i],sep);
-    if(parts.length<2)continue;
-    const dataRaw=(parts[iData]||"").trim();const desc=(parts[iDesc]||"Sem descrição").trim();
-    let v=(parts[iValor]||"").trim().replace(/\s/g,"").replace(/\$/g,"");
-    if(v.includes(",")&&v.includes(".")){if(v.lastIndexOf(",")>v.lastIndexOf("."))v=v.replace(/\./g,"").replace(",",".");else v=v.replace(/,/g,"");}
-    else if(v.includes(","))v=v.replace(",",".");
-    const num=parseFloat(v);if(isNaN(num))continue;
-    let data=dataRaw;
-    const br=dataRaw.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);if(br)data=`${br[3]}-${br[2].padStart(2,"0")}-${br[1].padStart(2,"0")}`;
-    const iso=dataRaw.match(/^(\d{4})-(\d{2})-(\d{2})/);if(iso)data=`${iso[1]}-${iso[2]}-${iso[3]}`;
-    txs.push({data,descricao:desc,valor:Math.abs(num),tipo:num>0?"receita":"despesa"});
-  }
-  return txs;
-}
-// Categorização automática por palavra-chave na descrição
-const _CAT_RULES=[
-  [/uber|99|cabify|taxi|posto|shell|ipiranga|combustivel|fuel|metro|onibus|estacion|parking/i,"Transporte"],
-  [/ifood|rappi|mercado|supermerc|restaurant|padaria|lanchonete|food|cafe|bar |pizzaria|grocery|woolworths|coles|aldi/i,"Alimentação"],
-  [/farmacia|drogaria|hospital|clinica|medic|saude|health|pharmacy|chemist|dentist/i,"Saúde"],
-  [/netflix|spotify|prime|disney|hbo|youtube|assinatura|subscription|apple\.com|google/i,"Assinatura"],
-  [/cinema|teatro|show|ingresso|game|steam|lazer|entertain/i,"Lazer"],
-  [/aluguel|condominio|luz|energia|agua|gas|internet|vivo|claro|tim|rent|electricity|water|stone property/i,"Moradia"],
-  [/escola|faculdade|curso|udemy|alura|livro|education|tuition|university/i,"Educação"],
-  [/zara|renner|cea|riachuelo|nike|adidas|roupa|vestuario|clothing|myer/i,"Vestuário"],
-  [/salario|salary|pagamento|payroll|provento|wage/i,"Salário"],
-  [/dividend|jcp|rendiment/i,"Dividendos"],
-  [/finance|mazda|car loan|financ|emprestimo|loan/i,"Transporte"],
-];
-function categorizar(descricao,tipo){
-  const d=descricao||"";
-  for(const[re,cat]of _CAT_RULES){if(re.test(d)){if(tipo==="receita"&&!["Salário","Dividendos"].includes(cat))continue;return cat;}}
-  return null; // null = precisa categorizar manualmente
+// OFX/CSV/PDF, nome do estabelecimento, categoria e duplicatas: src/extrato.mjs
+// Aqui fica só o que depende do navegador. A biblioteca de PDF (~1,5MB) só é
+// baixada quando você escolhe um PDF; a leitura acontece no aparelho.
+async function lerPDF(buf){
+  const [pdfjs,w]=await Promise.all([import("pdfjs-dist/legacy/build/pdf.mjs"),import("pdfjs-dist/legacy/build/pdf.worker.min.mjs?url")]);
+  pdfjs.GlobalWorkerOptions.workerSrc=w.default;
+  const task=pdfjs.getDocument({data:new Uint8Array(buf),isEvalSupported:false});
+  let desistir;const cancelou=new Promise((_,no)=>{desistir=()=>no(new Error("cancelado"));});
+  task.onPassword=(cb,motivo)=>{
+    const s=window.prompt(motivo===2?"Senha incorreta. Tente de novo:":"Este PDF tem senha (normalmente são dígitos do CPF). A senha é usada só aqui e não é guardada:");
+    if(s==null)desistir();else cb(s);
+  };
+  try{
+    const doc=await Promise.race([task.promise,cancelou]);
+    const paginas=[];
+    for(let i=1;i<=doc.numPages;i++){
+      const c=await (await doc.getPage(i)).getTextContent();
+      paginas.push(montarLinhas(c.items.filter(x=>x.str).map(x=>({s:x.str,x:x.transform[4],y:x.transform[5],w:x.width,h:x.height}))));
+    }
+    return paginas;
+  }finally{task.destroy().catch(()=>{});}
 }
 
 // calcRFAnual / calcValorAtualRF / calcImpostoBR / calcImpostoAU → src/calc.mjs
@@ -1257,7 +1228,7 @@ function NFModal({onClose,onSave,currency}){
   const [mode,setMode]=useState("choice");
   const [img,setImg]=useState(null);const [b64,setB64]=useState(null);const [mt,setMt]=useState("image/jpeg");
   const [loading,setLoading]=useState(false);
-  const [result,setResult]=useState({valor:0,data:hoje.toISOString().slice(0,10),descricao:"",categoria:"Outros"});
+  const [result,setResult]=useState({valor:0,data:hojeLocal(),descricao:"",categoria:"Outros"});
   const fileRef=useRef(null);
 
   async function processImg(file){
@@ -1522,7 +1493,7 @@ function BancosTab({data,setData,currency}){
   const [transf,setTransf]=useState({de:"",para:"",valor:""});const [extratoBanco,setExtratoBanco]=useState(null);
   const [buscaExt,setBuscaExt]=useState("");
   function saveBanco(){const clampDia=v=>{const n=parseInt(v,10);return n>=1&&n<=31?n:null;};const b={id:form.editId||uid(),nome:form.nome||"Banco",saldoInicial:parseFloat(form.saldoInicial)||0,limite:parseFloat(form.limite)||0,tipo:form.tipo||"corrente",diaFecha:clampDia(form.diaFecha),diaVence:clampDia(form.diaVence)};setData(d=>({...d,bancos:form.editId?d.bancos.map(x=>x.id===form.editId?b:x):[...d.bancos,b]}));setModal(false);setForm({});}
-  function doTransf(){const v=parseFloat(transf.valor);if(!v||!transf.de||!transf.para||transf.de===transf.para)return;const dt=hoje.toISOString().slice(0,10);setData(d=>({...d,transacoes:[...d.transacoes,{id:uid(),tipo:"despesa",descricao:`Transf. → ${d.bancos.find(b=>b.id===transf.para)?.nome}`,valor:v,categoria:"Transferência",data:dt,bancoId:transf.de},{id:uid(),tipo:"receita",descricao:`Transf. ← ${d.bancos.find(b=>b.id===transf.de)?.nome}`,valor:v,categoria:"Transferência",data:dt,bancoId:transf.para}]}));setTransf({de:"",para:"",valor:""});}
+  function doTransf(){const v=parseFloat(transf.valor);if(!v||!transf.de||!transf.para||transf.de===transf.para)return;const dt=hojeLocal();setData(d=>({...d,transacoes:[...d.transacoes,{id:uid(),tipo:"despesa",descricao:`Transf. → ${d.bancos.find(b=>b.id===transf.para)?.nome}`,valor:v,categoria:"Transferência",data:dt,bancoId:transf.de},{id:uid(),tipo:"receita",descricao:`Transf. ← ${d.bancos.find(b=>b.id===transf.de)?.nome}`,valor:v,categoria:"Transferência",data:dt,bancoId:transf.para}]}));setTransf({de:"",para:"",valor:""});}
   function sc(b){const txs=data.transacoes.filter(t=>t.bancoId===b.id);return(b.saldoInicial||0)+txs.filter(t=>t.tipo==="receita").reduce((a,x)=>a+x.valor,0)-txs.filter(t=>t.tipo==="despesa").reduce((a,x)=>a+x.valor,0);}
   const totalC=data.bancos.reduce((a,b)=>a+sc(b),0);
   const totalI=data.bancos.reduce((a,b)=>a+soAtivos(data.investimentos).filter(i=>i.bancoId===b.id).reduce((x,y)=>x+valorMercado(y),0),0);
@@ -1584,9 +1555,74 @@ function BancosTab({data,setData,currency}){
   </div>;
 }
 
+// ── Revisão da importação de extrato ──────────────────────────────────────────
+function RevisarImport({itens,setItens,info,banco,bancos,catD,catR,currency,onBanco,onInverter,onClose,onConfirmar}){
+  const dBR=s=>String(s||"").split("-").reverse().join("/");
+  const muda=(i,x)=>setItens(arr=>arr.map((it,k)=>k===i?{...it,...x}:it));
+  const lista=itens.map((it,i)=>({it,i}));
+  const rep=lista.filter(x=>x.it.nivel==="certa"||x.it.nivel==="provavel"),novos=lista.filter(x=>!rep.includes(x));
+  const inc=itens.filter(x=>x.incluir),soma=t=>inc.filter(x=>x.tipo===t).reduce((a,x)=>a+x.valor,0);
+  const semCat=novos.filter(x=>x.it.incluir&&!x.it.autoCat).length,duvida=novos.filter(x=>x.it.incluir&&x.it.sinalIncerto).length;
+  const c=info.conf,cartao=bancos.find(b=>b.id===banco)?.tipo==="cartão";
+  const trocado=cartao&&itens.filter(x=>x.tipo==="receita").length>itens.length/2;
+  const Valor=({it,i})=><button title="Tocar troca entre entrada e saída" onClick={()=>onInverter(new Set([i]))} style={{border:it.sinalIncerto?`1px dashed ${D.gold}`:"1px solid transparent",background:"none",cursor:"pointer",borderRadius:6,padding:"4px 6px",fontSize:13,fontWeight:700,color:it.tipo==="receita"?D.green:D.red,flexShrink:0}}>{it.tipo==="receita"?"+":"−"}{fmtM(it.valor,currency)}</button>;
+  const aviso=(cor,txt)=><p style={{fontSize:12,color:cor,margin:0,lineHeight:1.5}}>{txt}</p>;
+  return <Modal title="📥 Revisar importação" onClose={onClose} wide>
+    <label style={{fontSize:12,color:D.text2,display:"block"}}>Conta deste extrato
+      <select value={banco} onChange={e=>onBanco(e.target.value)} style={{marginTop:4,border:`1px solid ${banco?D.border2:D.gold}`}}>
+        {!banco&&<option value="">— escolha a conta —</option>}
+        {bancos.map(b=><option key={b.id} value={b.id}>{b.nome}</option>)}
+      </select>
+    </label>
+    <p style={{fontSize:13,color:D.text,margin:0}}><b>{novos.length}</b> novo{novos.length!==1?"s":""}{rep.length>0&&<span style={{color:D.gold}}> · <b>{rep.length}</b> repetido{rep.length!==1?"s":""} (não ser{rep.length!==1?"ão":"á"} importado{rep.length!==1?"s":""})</span>}</p>
+    {c&&c.ok===c.total&&aviso(D.green,`✓ Os ${c.total} valores batem com a coluna de saldo do extrato.`)}
+    {c&&c.ok<c.total&&aviso(D.gold,`⚠️ ${c.ok} de ${c.total} valores batem com o saldo do extrato. Confira os demais com o PDF.`)}
+    {info.pdf&&!c&&aviso(D.gold,"⚠️ Este PDF não traz saldo linha a linha, então não consegui conferir a soma. Compare os totais abaixo com o extrato.")}
+    {info.ignoradas?.length>0&&<details style={{fontSize:12,color:D.gold}}><summary style={{cursor:"pointer"}}>⚠️ {info.ignoradas.length} linha{info.ignoradas.length!==1?"s":""} com valor que não reconheci como lançamento</summary><div style={{color:D.text3,marginTop:4}}>{info.ignoradas.map((l,k)=><p key={k} style={{margin:"2px 0"}}>{l}</p>)}</div></details>}
+    {duvida>0&&aviso(D.gold,`⚠️ ${duvida} com sentido incerto (borda tracejada). Toque no valor para trocar entre entrada e saída.`)}
+    {trocado&&aviso(D.gold,"⚠️ Quase tudo entrou como entrada num cartão. Provavelmente o arquivo usa sinal invertido.")}
+    {semCat>0&&aviso(D.text3,`${semCat} sem categoria reconhecida (borda amarela).`)}
+    <div style={{overflowY:"auto",maxHeight:"46vh",display:"flex",flexDirection:"column",gap:6}}>
+      {rep.length>0&&<p style={{fontSize:11,fontWeight:700,color:D.gold,margin:"2px 0"}}>JÁ LANÇADOS — marque só se for outro lançamento de verdade</p>}
+      {rep.map(({it,i})=><div key={i} style={{background:D.gold+"12",border:`1px solid ${D.gold}44`,borderRadius:8,padding:"8px 10px"}}>
+        <div style={{display:"flex",alignItems:"center",gap:8}}>
+          <input type="checkbox" aria-label={"Importar "+it.descricao} checked={it.incluir} onChange={e=>muda(i,{incluir:e.target.checked})} style={{width:18,height:18,flexShrink:0}}/>
+          <div style={{flex:1,minWidth:0}}><p style={{margin:0,fontSize:12,fontWeight:600,color:D.text}}>{it.descricao}</p><p style={{margin:0,fontSize:11,color:D.text3}}>{dBR(it.data)}</p></div>
+          <Valor it={it} i={i}/>
+        </div>
+        <p style={{margin:"4px 0 0 26px",fontSize:11,color:D.gold}}>{it.nivel==="certa"?"Igual a":"Mesmo valor, data próxima:"} “{it.match.descricao}” de {dBR(it.match.data)}{it.match.recorrente?" (recorrente)":""}</p>
+      </div>)}
+      {rep.length>0&&novos.length>0&&<p style={{fontSize:11,fontWeight:700,color:D.text2,margin:"6px 0 2px"}}>NOVOS</p>}
+      {novos.map(({it,i})=><div key={i} style={{background:D.bg3,borderRadius:8,padding:"8px 10px",border:`1px solid ${D.border}`,opacity:it.incluir?1:0.5}}>
+        <div style={{display:"flex",alignItems:"center",gap:8}}>
+          <input type="checkbox" aria-label={"Importar "+it.descricao} checked={it.incluir} onChange={e=>muda(i,{incluir:e.target.checked})} style={{width:18,height:18,flexShrink:0}}/>
+          <input value={it.descricao} aria-label="Nome do estabelecimento" onChange={e=>muda(i,{descricao:e.target.value})} style={{flex:1,minWidth:0,fontSize:13,fontWeight:600,padding:"4px 6px"}}/>
+          <Valor it={it} i={i}/>
+        </div>
+        <div style={{display:"flex",alignItems:"center",gap:8,margin:"5px 0 0 26px"}}>
+          <span style={{fontSize:11,color:D.text3,flexShrink:0}}>{dBR(it.data)}</span>
+          <select value={it.categoria} aria-label="Categoria" onChange={e=>muda(i,{categoria:e.target.value,autoCat:true})} style={{flex:1,minWidth:0,padding:"4px 6px",fontSize:12,border:`1px solid ${it.autoCat?D.border:D.gold}`}}>
+            {[...(it.tipo==="receita"?catR:catD)].sort((a,b)=>a.localeCompare(b,"pt-BR")).map(k=><option key={k} value={k}>{k}</option>)}
+          </select>
+        </div>
+        {it.descricaoOrig.toLowerCase()!==it.descricao.toLowerCase()&&<p style={{margin:"4px 0 0 26px",fontSize:10,color:D.text3,overflowWrap:"anywhere"}}>No extrato: {it.descricaoOrig}</p>}
+        {it.nivel==="outra"&&<p style={{margin:"4px 0 0 26px",fontSize:11,color:D.gold}}>⚠️ Igual a “{it.match.descricao}” em {bancos.find(b=>b.id===it.match.bancoId)?.nome||"outra conta"}. A conta escolhida acima está certa?</p>}
+      </div>)}
+    </div>
+    <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8,flexWrap:"wrap",fontSize:12}}>
+      <span><span style={{color:D.green}}>+{fmtM(soma("receita"),currency)}</span> · <span style={{color:D.red}}>−{fmtM(soma("despesa"),currency)}</span></span>
+      <button onClick={()=>onInverter(null)} style={{border:"none",background:"none",color:trocado?D.gold:D.text3,cursor:"pointer",fontSize:12,textDecoration:"underline"}}>Inverter entradas e saídas</button>
+    </div>
+    <div style={{display:"flex",gap:8,justifyContent:"flex-end"}}>
+      <Btn outline color={D.text3} onClick={onClose}>Cancelar</Btn>
+      <Btn color={D.green} disabled={!banco||!inc.length} onClick={onConfirmar}>{banco?`Importar ${inc.length}`:"Escolha a conta"}</Btn>
+    </div>
+  </Modal>;
+}
+
 // ── Lançamentos Tab ───────────────────────────────────────────────────────────
 const ordCat=a=>[...a].sort((x,y)=>x.localeCompare(y,"pt-BR"));
-function LancamentosTab({data,setData,currency,mes,profileId}){
+function LancamentosTab({data,setData,currency,mes,setMes,profileId}){
   const [modal,setModal]=useState(null);const [form,setForm]=useState({});
   const [showNF,setShowNF]=useState(false);const [showExtratoNF,setShowExtratoNF]=useState(false);
   const [newCatD,setNewCatD]=useState("");const [newCatR,setNewCatR]=useState("");
@@ -1599,6 +1635,7 @@ function LancamentosTab({data,setData,currency,mes,profileId}){
   const [quickDesc,setQuickDesc]=useState("");const [quickBanco,setQuickBanco]=useState("");
   const [impItens,setImpItens]=useState(null);
   const [impBanco,setImpBanco]=useState("");
+  const [impInfo,setImpInfo]=useState(null);const [impLendo,setImpLendo]=useState(false);
   const [nfView,setNfView]=useState(null);
   const [delParc,setDelParc]=useState(null);
   const [busca,setBusca]=useState("");const [fCat,setFCat]=useState("");const [fBanco,setFBanco]=useState("");const [fTipo,setFTipo]=useState("");
@@ -1655,14 +1692,20 @@ ${paginas}
   }
   const txMes=data.transacoes.filter(t=>mesDe(t.data)===mesKeyDe(ANO_ATUAL,mes));
 
+  // Lançamento manual igual a um que já existe (mesmo dia, tipo, valor e conta)
+  function confirmaRepetido(t){
+    const x=acharIgual(t,data.transacoes);
+    return !x||window.confirm(`⚠️ Já existe um lançamento igual neste dia:\n\n${x.descricao} — ${fmtM(x.valor,currency)}\n\nLançar mesmo assim?`);
+  }
   function saveQuick(){
     const v=parseFloat(quickValor);if(!v)return;
     if(data.bancos.length===0){alert("Cadastre um banco primeiro!");return;}
     const banco=data.bancos.find(b=>b.id===quickBanco)||data.bancos[0];
     const t={id:uid(),tipo:quickTipo,descricao:(quickDesc.trim()||`${quickOrigem}`),valor:v,
       categoria:quickCat||(quickTipo==="receita"?catR[0]:catD[0]),
-      data:hoje.toISOString().slice(0,10),bancoId:banco.id,
+      data:hojeLocal(),bancoId:banco.id,
       nfImg:null,nfManual:false};
+    if(!confirmaRepetido(t))return;
     setData(d=>({...d,transacoes:[...d.transacoes,t]}));
     setQuickValor("");setQuickDesc("");
   }
@@ -1676,7 +1719,7 @@ ${paginas}
       const grupo=uid();
       const desc=form.descricao||"Compra parcelada";
       const cat=form.categoria||catD[0];
-      const inicio=form.data||hoje.toISOString().slice(0,10);
+      const inicio=form.data||hojeLocal();
       const novas=[];
       for(let k=0;k<np;k++){
         const dstr=parcelaData(inicio,k);           // testado em calc.mjs
@@ -1687,10 +1730,11 @@ ${paginas}
       setModal(null);setForm({});
       return;
     }
-    const t={id:form.editId||uid(),tipo:form.tipo||"despesa",descricao:form.descricao||"Sem descrição",
+    const t={...(form.editId?data.transacoes.find(x=>x.id===form.editId):null),id:form.editId||uid(),tipo:form.tipo||"despesa",descricao:form.descricao||"Sem descrição",
       valor:valorNum,categoria:form.categoria||(form.tipo==="receita"?catR[0]:catD[0]),
-      data:form.data||hoje.toISOString().slice(0,10),bancoId:form.bancoId||null,
+      data:form.data||hojeLocal(),bancoId:form.bancoId||null,
       nfImg:form.nfImg||null,nfPath:form.nfPath||null,nfPendente:form.nfPendente||false,nfManual:form.nfManual||false};
+    if(!form.editId&&!confirmaRepetido(t))return;
     setData(d=>({...d,transacoes:form.editId?d.transacoes.map(x=>x.id===form.editId?t:x):[...d.transacoes,t]}));
     setModal(null);setForm({});
   }
@@ -1699,34 +1743,61 @@ ${paginas}
     if(data.bancos.length===0){alert("Cadastre um banco primeiro na aba Bancos!");return;}
     impRef.current?.click();
   }
-  function lerArquivo(e){
-    const file=e.target.files[0];if(!file)return;
-    const reader=new FileReader();
-    reader.onload=ev=>{
-      try{
-        const txt=ev.target.result;
-        const isOFX=/\.ofx$/i.test(file.name)||/<STMTTRN>|<OFX>/i.test(txt);
-        let parsed=isOFX?parseOFX(txt):parseCSV(txt);
-        if(!parsed.length){alert("Não encontrei lançamentos nesse arquivo. Verifique se é um extrato OFX ou CSV do seu banco.");e.target.value="";return;}
-        // Duplicatas via calc.mjs (testado): escopo do banco de destino + consumo por contagem
-        const bancoIni=data.bancos[0]?.id||"";
-        const itens=marcarDuplicatas(parsed,data.transacoes,bancoIni).map(p=>{
-          const catSugerida=categorizar(p.descricao,p.tipo);
-          return {...p,incluir:!p.dup,categoria:catSugerida||(p.tipo==="receita"?catR[0]:catD[0]),autoCat:!!catSugerida};
-        });
-        setImpBanco(bancoIni);
-        setImpItens(itens);
-      }catch(err){alert("Erro ao ler o arquivo. Tente exportar novamente do banco em formato OFX.");}
-      e.target.value="";
-    };
-    reader.readAsText(file,"ISO-8859-1"); // bancos BR usam latin1; CSVs UTF-8 também leem ok
+  async function lerArquivo(e){
+    const file=e.target.files[0];e.target.value="";if(!file)return;
+    setImpLendo(true);
+    try{
+      const buf=await file.arrayBuffer();
+      const ordem=profileId==="us"?"mdy":"dmy";
+      const ehPDF=/\.pdf$/i.test(file.name)||decodificar(buf.slice(0,5))==="%PDF-";
+      let txs,info={},texto;
+      if(ehPDF){
+        const paginas=await lerPDF(buf);
+        texto=paginas.flat().map(l=>l.t).join("\n");
+        if(texto.replace(/\s/g,"").length<40){alert("Este PDF é uma imagem (escaneado ou foto), sem texto para ler.\n\nBaixe o extrato direto do app ou site do banco, em PDF, OFX ou CSV.");return;}
+        const r=parsePDF(paginas,{ordem});txs=r.txs;info=r;
+      }else{
+        texto=decodificar(buf);
+        txs=/\.ofx$/i.test(file.name)||/<STMTTRN>|<OFX>/i.test(texto)?parseOFX(texto):parseCSV(texto,{ordem});
+      }
+      if(!txs.length){alert("Não encontrei lançamentos nesse arquivo. Se o seu banco oferecer, tente exportar em OFX ou CSV — e me mande este arquivo para eu ensinar o formato ao app.");return;}
+      const cabec=texto.slice(0,2500)+" "+file.name;
+      const doTipo=data.bancos.filter(b=>(b.tipo==="cartão")===!!info.fatura);
+      const banco=sugerirBanco(cabec,doTipo.length?doTipo:data.bancos);
+      const cat=criarCategorizador(data.transacoes,{ignorar:CAT_INTERNAS});
+      const itens=txs.map(t=>{const c=cat(t,t.tipo==="receita"?catR:catD);return {...t,categoria:c||catPadrao(t.tipo),autoCat:!!c};});
+      setImpInfo({arquivo:file.name,pdf:ehPDF,conf:info.conf||null,fatura:!!info.fatura,ignoradas:info.ignoradas||[]});
+      setImpBanco(banco);setImpItens(marcarImport(itens,banco));
+    }catch(err){
+      if(err?.message!=="cancelado"){console.error("[extrato]",err);alert("Não consegui ler este arquivo ("+(err?.message||err)+").");}
+    }finally{setImpLendo(false);}
+  }
+  const catPadrao=tipo=>{const l=tipo==="receita"?catR:catD;return l.includes("Outros")?"Outros":l[0];};
+  // Repetido (certo ou provável) entra DESMARCADO; igual em outra conta é só aviso.
+  // `antes` = preserva a escolha manual de quem não mudou de situação.
+  function marcarImport(itens,banco,antes){
+    return conciliar(itens,data.transacoes,banco).map((n,i)=>({...n,
+      incluir:antes&&antes[i].nivel===n.nivel?antes[i].incluir:!(n.nivel==="certa"||n.nivel==="provavel")}));
+  }
+  function inverterTipo(quais){ // Set de índices, ou null = todos
+    setImpItens(arr=>marcarImport(arr.map((x,i)=>{
+      if(quais&&!quais.has(i))return x;
+      const tipo=x.tipo==="receita"?"despesa":"receita";
+      const c=criarCategorizador(data.transacoes,{ignorar:CAT_INTERNAS})({...x,tipo},tipo==="receita"?catR:catD);
+      return {...x,tipo,categoria:c||catPadrao(tipo),autoCat:!!c,sinalIncerto:false};
+    }),impBanco,arr));
   }
   function confirmarImport(){
-    const novos=impItens.filter(i=>i.incluir).map(i=>({id:uid(),tipo:i.tipo,descricao:i.descricao,valor:i.valor,categoria:i.categoria,data:i.data,bancoId:impBanco||null,nfImg:null,nfManual:false}));
-    if(!novos.length){setImpItens(null);return;}
+    const novos=impItens.filter(i=>i.incluir).map(i=>({id:uid(),tipo:i.tipo,descricao:i.descricao.trim()||"Sem descrição",valor:i.valor,categoria:i.categoria,data:i.data,bancoId:impBanco,nfImg:null,nfManual:false,...(i.fitid?{fitid:i.fitid}:{})}));
+    if(!novos.length||!impBanco)return;
     setData(d=>({...d,transacoes:[...d.transacoes,...novos]}));
-    setImpItens(null);
-    alert(`✅ ${novos.length} lançamento${novos.length!==1?"s":""} importado${novos.length!==1?"s":""}!`);
+    setImpItens(null);setImpInfo(null);
+    // Vai para o mês mais recente importado: sem isto, extrato de outro mês
+    // entrava certo e parecia ter sumido.
+    const porMes={};novos.forEach(n=>{porMes[mesDe(n.data)]=(porMes[mesDe(n.data)]||0)+1;});
+    const chaves=Object.keys(porMes).sort(),[a,m]=chaves[chaves.length-1].split("-").map(Number),idx=(a-ANO_ATUAL)*12+m-1;
+    if(MESES_OPC.includes(idx))setMes(idx);
+    alert(`✅ ${novos.length} lançamento${novos.length!==1?"s":""} importado${novos.length!==1?"s":""}.\n\n${chaves.map(k=>`${k.split("-").reverse().join("/")}: ${porMes[k]}`).join("\n")}`);
   }
   function saveOrc(){
     const cat=orcForm.categoria||catD[0];
@@ -1744,11 +1815,12 @@ ${paginas}
     setOrcForm({});
   }
   function saveRec(){
+    const recAnt=recForm.editId?(data.recorrencias||[]).find(x=>x.id===recForm.editId):null;
     const ini=recForm.inicio||null;
     // Com "primeira parcela" escolhida, dia/dia-da-semana vêm DA DATA (fonte única)
     const diaDeIni=ini?parseInt(ini.slice(8,10)):null;
     const dsemDeIni=ini?new Date(ini+"T00:00:00").getDay():null;
-    const r={id:recForm.editId||uid(),tipo:recForm.tipo||"despesa",descricao:recForm.descricao||"",valor:parseFloat(recForm.valor)||0,categoria:recForm.categoria||catD[0],frequencia:recForm.frequencia||"mensal",dia:ini?diaDeIni:(parseInt(recForm.dia)||1),diaSemana:ini?dsemDeIni:(recForm.diaSemana!=null?parseInt(recForm.diaSemana):1),inicio:ini,bancoId:recForm.bancoId||null};setData(d=>({...d,recorrencias:recForm.editId?(d.recorrencias||[]).map(x=>x.id===recForm.editId?r:x):[...(d.recorrencias||[]),r]}));setModalRec(false);setRecForm({});}
+    const r={id:recForm.editId||uid(),tipo:recForm.tipo||"despesa",descricao:recForm.descricao||"",valor:parseFloat(recForm.valor)||0,categoria:recForm.categoria||catD[0],frequencia:recForm.frequencia||"mensal",dia:ini?diaDeIni:(parseInt(recForm.dia)||1),diaSemana:ini?dsemDeIni:(recForm.diaSemana!=null?parseInt(recForm.diaSemana):1),inicio:ini,bancoId:recForm.bancoId||null,criadaEm:recAnt?(recAnt.criadaEm||null):hojeLocal(),ultimoLanc:recAnt&&(recAnt.inicio||null)===ini?(recAnt.ultimoLanc||null):null};if(!(r.valor>0)){alert("O valor precisa ser maior que zero.");return;}setData(d=>({...d,recorrencias:recForm.editId?(d.recorrencias||[]).map(x=>x.id===recForm.editId?r:x):[...(d.recorrencias||[]),r]}));setModalRec(false);setRecForm({});}
   const nfsComNF=data.transacoes.filter(t=>temNF(t)||t.nfManual);
 
   const nfFileRef=useRef(null);
@@ -1767,47 +1839,9 @@ ${paginas}
     </div>}
     {showNF&&<NFModal currency={currency} onClose={()=>setShowNF(false)} onSave={dados=>{setForm(f=>({...f,...dados,tipo:"despesa"}));setShowNF(false);setModal("tx");}}/>}
 
-    {impItens&&<Modal title="📥 Revisar importação" onClose={()=>setImpItens(null)}>
-      {(()=>{
-        const novos=impItens.filter(i=>!i.dup);
-        const dups=impItens.filter(i=>i.dup);
-        const semCat=novos.filter(i=>i.incluir&&!i.autoCat);
-        return <div>
-          <p style={{fontSize:13,color:D.text2,marginBottom:6}}>Encontrei <b style={{color:D.text}}>{novos.length}</b> lançamento{novos.length!==1?"s":""} novo{novos.length!==1?"s":""}{dups.length>0&&<span style={{color:D.text3}}> ({dups.length} já existe{dups.length!==1?"m":""}, ignorado{dups.length!==1?"s":""})</span>}.</p>
-          {semCat.length>0&&<p style={{fontSize:12,color:D.gold,marginBottom:8}}>⚠️ {semCat.length} sem categoria automática — revise abaixo.</p>}
-          <div style={{marginBottom:10}}>
-            <label style={{fontSize:11,color:D.text3,display:"block",marginBottom:4}}>Banco / conta destes lançamentos:</label>
-            <select value={impBanco} onChange={e=>{const v=e.target.value;setImpBanco(v);setImpItens(prev=>prev?marcarDuplicatas(prev,data.transacoes,v).map(i=>({...i,incluir:!i.dup})):prev);}} style={{width:"100%",padding:"7px 8px",fontSize:12}}>
-              {data.bancos.map(b=><option key={b.id} value={b.id}>{b.nome}</option>)}
-            </select>
-          </div>
-          <div style={{maxHeight:340,overflowY:"auto",display:"flex",flexDirection:"column",gap:6}}>
-            {novos.map((it,idx)=>{
-              const realIdx=impItens.indexOf(it);
-              return <div key={idx} style={{background:D.bg3,borderRadius:8,padding:"8px 10px",border:`1px solid ${it.incluir?D.border:D.border2}`,opacity:it.incluir?1:0.5}}>
-                <div style={{display:"flex",alignItems:"center",gap:8,marginBottom:5}}>
-                  <input type="checkbox" checked={it.incluir} onChange={e=>{const v=e.target.checked;setImpItens(arr=>arr.map((x,i)=>i===realIdx?{...x,incluir:v}:x));}} style={{width:16,height:16,cursor:"pointer",flexShrink:0}}/>
-                  <div style={{flex:1,minWidth:0}}>
-                    {it.incluir
-                      ?<input value={it.descricao} onChange={e=>{const v=e.target.value;setImpItens(arr=>arr.map((x,i)=>i===realIdx?{...x,descricao:v}:x));}} placeholder="Nome do lançamento" style={{width:"100%",fontSize:12,fontWeight:600,padding:"3px 6px",marginBottom:2}}/>
-                      :<p style={{margin:0,fontSize:12,fontWeight:600,color:D.text,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{it.descricao}</p>}
-                    <p style={{margin:0,fontSize:10,color:D.text3}}>{it.data.split("-").reverse().join("/")}</p>
-                  </div>
-                  <span style={{fontSize:13,fontWeight:700,color:it.tipo==="receita"?D.green:D.red,flexShrink:0}}>{it.tipo==="receita"?"+":"−"}{fmtM(it.valor,currency)}</span>
-                </div>
-                {it.incluir&&<select value={it.categoria} onChange={e=>{const v=e.target.value;setImpItens(arr=>arr.map((x,i)=>i===realIdx?{...x,categoria:v,autoCat:true}:x));}} style={{width:"100%",padding:"4px 6px",fontSize:11,border:it.autoCat?`1px solid ${D.border}`:`1px solid ${D.gold}`}}>
-                  {(it.tipo==="receita"?catR:catD).map(c=><option key={c} value={c}>{c}</option>)}
-                </select>}
-              </div>;
-            })}
-          </div>
-          <div style={{display:"flex",gap:8,justifyContent:"flex-end",marginTop:12}}>
-            <Btn outline color={D.text3} onClick={()=>setImpItens(null)}>Cancelar</Btn>
-            <Btn color={D.green} onClick={confirmarImport}>Importar {novos.filter(i=>i.incluir).length}</Btn>
-          </div>
-        </div>;
-      })()}
-    </Modal>}
+    {impItens&&<RevisarImport itens={impItens} setItens={setImpItens} info={impInfo||{}} banco={impBanco} bancos={data.bancos} catD={catD} catR={catR} currency={currency}
+      onBanco={v=>{setImpBanco(v);setImpItens(arr=>marcarImport(arr,v));}} onInverter={inverterTipo}
+      onClose={()=>{setImpItens(null);setImpInfo(null);}} onConfirmar={confirmarImport}/>}
 
     <Card style={{border:`1px solid ${D.gold}44`}}>
       <p style={{fontSize:13,fontWeight:700,color:D.gold,marginBottom:8}}>⚡ Lançamento rápido — caiu no banco</p>
@@ -1844,12 +1878,12 @@ ${paginas}
     <div style={{display:"flex",gap:8,flexWrap:"wrap"}}>
       <Btn onClick={()=>{setModal("tx");setForm({});}}>+ Lançamento completo</Btn>
       <Btn onClick={()=>setShowNF(true)} color={D.blue} outline sm>📷 Nota Fiscal c/ IA</Btn>
-      <Btn onClick={abrirImport} color={D.green} outline sm>📥 Importar extrato</Btn>
+      <Btn onClick={abrirImport} disabled={impLendo} color={D.green} outline sm>{impLendo?"Lendo arquivo…":"📥 Importar extrato (PDF, OFX, CSV)"}</Btn>
       <Btn onClick={()=>{setModalOrc(true);setOrcForm({});}} color={D.gold} outline sm>🎯 Orçamento</Btn>
       <Btn onClick={()=>{setModalRec(true);setRecForm({});}} color={D.purple} outline sm>🔄 Recorrência</Btn>
       {nfsComNF.length>0&&<Btn onClick={()=>setShowExtratoNF(true)} color={D.green} outline sm>🧾 NFs para IR ({nfsComNF.length})</Btn>}
     </div>
-    <input ref={impRef} type="file" accept=".ofx,.csv,.txt" onChange={lerArquivo} style={{display:"none"}}/>
+    <input ref={impRef} type="file" accept=".pdf,.ofx,.csv,.txt,application/pdf,text/csv" onChange={lerArquivo} style={{display:"none"}}/>
 
     {showExtratoNF&&<Card>
       <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:10}}>
@@ -1954,7 +1988,7 @@ ${paginas}
       <label style={{fontSize:12,color:D.text3}}>Valor ({currency})<input type="number" value={form.valor||""} onChange={e=>setForm(f=>({...f,valor:e.target.value}))} style={{marginTop:4}}/></label>
       <label style={{fontSize:12,color:D.text3}}>Categoria<select value={form.categoria||""} onChange={e=>setForm(f=>({...f,categoria:e.target.value}))} style={{marginTop:4}}>{ordCat(form.tipo==="receita"?catR:catD).map(c=><option key={c}>{c}</option>)}</select></label>
       <div style={{display:"flex",gap:6}}><input placeholder="Nova categoria..." value={form.tipo==="receita"?newCatR:newCatD} onChange={e=>form.tipo==="receita"?setNewCatR(e.target.value):setNewCatD(e.target.value)} style={{flex:1}}/><Btn sm onClick={()=>{addCat(form.tipo==="receita"?"R":"D",form.tipo==="receita"?newCatR:newCatD);form.tipo==="receita"?setNewCatR(""):setNewCatD("");}}>+ Add</Btn></div>
-      <label style={{fontSize:12,color:D.text3}}>Data<input type="date" value={form.data||hoje.toISOString().slice(0,10)} onChange={e=>setForm(f=>({...f,data:e.target.value}))} style={{marginTop:4}}/></label>
+      <label style={{fontSize:12,color:D.text3}}>Data<input type="date" value={form.data||hojeLocal()} onChange={e=>setForm(f=>({...f,data:e.target.value}))} style={{marginTop:4}}/></label>
       {profileId==="br"&&(form.tipo||"despesa")!=="receita"&&!form.editId&&<label style={{fontSize:12,color:D.text3}}>Parcelas (cartão BR)
         <select value={form.parcelas||1} onChange={e=>setForm(f=>({...f,parcelas:+e.target.value}))} style={{marginTop:4}}>
           {Array.from({length:24},(_,i)=>i+1).map(n=><option key={n} value={n}>{n===1?"À vista (1×)":`${n}×`}</option>)}
@@ -2090,7 +2124,7 @@ function InvestimentosTab({data,setData,currency,profileId,userId}){
     const {qtdTotal,pmNovo,custoTotal:viNovo,investido,totalPago}=compraAcao(inv.quantidade||0,inv.precoMedio||0,qtdNova,precoNovo,corretagem); // testado em calc.mjs (PM = média de execução, igual à corretora)
     const precoAtual=inv.preco_atual||pmNovo;
     const valorAtual=precoAtual*qtdTotal;
-    const dt=aporteForm.data||hoje.toISOString().slice(0,10);
+    const dt=aporteForm.data||hojeLocal();
     const histAporte={data:dt,quantidade:qtdNova,preco:precoNovo,...(corretagem>0?{corretagem}:{})};
     const atualizado={...inv,quantidade:qtdTotal,precoMedio:Math.round(pmNovo*100)/100,valorInvestido:Math.round(viNovo*100)/100,valor:Math.round(viNovo*100)/100,valorAtual:Math.round(valorAtual*100)/100,lucro:Math.round((valorAtual-viNovo)*100)/100,aportes:[...(inv.aportes||[]),histAporte]};
     // Débito na conta: usa o banco escolhido no modal (default = banco do ativo)
@@ -2112,7 +2146,7 @@ function InvestimentosTab({data,setData,currency,profileId,userId}){
     if(!q||q<=0||!p||p<=0)return;
     if(q>(inv.quantidade||0)+1e-9){alert(`Você tem ${inv.quantidade||0} unidades — não dá para vender ${q}.`);return;}
     const r=vendaAcao(inv.quantidade||0,inv.precoMedio||0,q,p,c); // testado em calc.mjs
-    const dt=hoje.toISOString().slice(0,10);
+    const dt=hojeLocal();
     const bid=vendaForm.bancoId||"";
     const pmX=inv.precoMedio||0;
     const desc=`Venda: ${q} ${inv.ticker||inv.descricao||""} (${r.resultado>=0?"lucro":"prejuízo"} ${fmtM(Math.abs(r.resultado),currency)})`;
@@ -2165,7 +2199,7 @@ function InvestimentosTab({data,setData,currency,profileId,userId}){
   // nunca tocar em fuso. É o mesmo motivo de _ymdC existir no calc.mjs.
   const divMes=(data.dividendos||[]).filter(d=>mesDe(d?.data)===mesKeyAtual);
   const totDiv=divMes.reduce((a,b)=>a+b.valor,0);
-  const hojeStr=hoje.toISOString().slice(0,10);
+  const hojeStr=hojeLocal();
   // Próximos dividendos: só os com data futura (ou no máximo 7 dias atrás), evita datas velhas
   const proxDiv=soAtivos(data.investimentos).filter(i=>i.prox_dividendo&&i.prox_dividendo>=hojeStr).sort((a,b)=>a.prox_dividendo.localeCompare(b.prox_dividendo));
   // Dividendos com data já vencida (para avisar que precisam atualizar)
@@ -2176,7 +2210,7 @@ function InvestimentosTab({data,setData,currency,profileId,userId}){
   const agVencidos=agendados.filter(a=>(a.dataPagamento||"")<hojeStr);
   const totalAgTotal=totalProventoAgendado; // testado em calc.mjs
   const totalAReceber=agFuturos.reduce((s,a)=>s+totalAgTotal(a),0);
-  const em7=new Date(hoje.getTime()+7*864e5).toISOString().slice(0,10);
+  const em7=addDias(hojeLocal(),7);
   const agProximos=agFuturos.filter(a=>(a.dataPagamento||"")<=em7);
   // Estimativa de renda passiva pelo DY histórico
   // Estimativa em R$ usa o DY LÍQUIDO quando o Worker o calculou; cai no bruto
@@ -2287,7 +2321,7 @@ function InvestimentosTab({data,setData,currency,profileId,userId}){
     const vi=isRF
       ?(parseFloat(form.valorInvestido)||parseFloat(form.precoMedio||0)*parseFloat(form.quantidade||1)||0)
       :(parseFloat(form.precoMedio||0)*parseFloat(form.quantidade||1)||parseFloat(form.valorInvestido)||0);
-    const i={id:form.editId||uid(),tipo:form.tipo||"Ações",descricao:form.descricao||"",ticker:(form.ticker||"").toUpperCase(),quantidade:parseFloat(form.quantidade)||1,precoMedio:parseFloat(form.precoMedio)||0,valorInvestido:vi,valor:vi,data:form.data||hoje.toISOString().slice(0,10),bancoId:form.bancoId||null,indice:form.indice||"CDI",taxaRF:parseFloat(form.taxaRF)||0,pctIndice:parseFloat(form.pctIndice)||100,rfTipo:form.rfTipo||"pct",vencimento:form.vencimento||""};
+    const i={id:form.editId||uid(),tipo:form.tipo||"Ações",descricao:form.descricao||"",ticker:(form.ticker||"").toUpperCase(),quantidade:parseFloat(form.quantidade)||1,precoMedio:parseFloat(form.precoMedio)||0,valorInvestido:vi,valor:vi,data:form.data||hojeLocal(),bancoId:form.bancoId||null,indice:form.indice||"CDI",taxaRF:parseFloat(form.taxaRF)||0,pctIndice:parseFloat(form.pctIndice)||100,rfTipo:form.rfTipo||"pct",vencimento:form.vencimento||""};
     if(isRF){i.valorAtual=calcValorAtualRFHistorico(i,seriesBCB,new Date()).valor;i.lucro=i.valorAtual-vi;}
     const corretagem=parseFloat(form.corretagem)||0;
     // corretagemCompra é a do CADASTRO. O acumulado vem de corretagemDeCompra(),
@@ -2316,7 +2350,7 @@ function InvestimentosTab({data,setData,currency,profileId,userId}){
   function saveDiv(){
     // Provento com data futura entra na série do mês errado e contamina média e
     // yield. Regra pura (calc.mjs) para não virar condição inline duplicada.
-    const dt=divForm.data||hoje.toISOString().slice(0,10);
+    const dt=divForm.data||hojeLocal();
     const erro=validaProvento({data:dt,valor:divForm.valor},{hoje});
     if(erro){alert(erro.mensagem);return;}
     const ir=parseFloat(divForm.irRetido);
@@ -2746,7 +2780,7 @@ function InvestimentosTab({data,setData,currency,profileId,userId}){
       {!isRFForm&&<><label style={{fontSize:12,color:D.text3}}>Ticker<input value={form.ticker||""} onChange={e=>setForm(f=>({...f,ticker:e.target.value.toUpperCase()}))} placeholder={isBR?"Ex: PETR4":"Ex: BHP.AX"} style={{marginTop:4}}/></label><label style={{fontSize:12,color:D.text3}}>Descrição<input value={form.descricao||""} onChange={e=>setForm(f=>({...f,descricao:e.target.value}))} style={{marginTop:4}}/></label><label style={{fontSize:12,color:D.text3}}>Quantidade<input type="number" value={form.quantidade||""} onChange={e=>setForm(f=>({...f,quantidade:e.target.value}))} style={{marginTop:4}}/></label><label style={{fontSize:12,color:D.text3}}>Preço médio ({currency})<input type="number" step="0.001" value={form.precoMedio||""} onChange={e=>setForm(f=>({...f,precoMedio:e.target.value}))} placeholder="Ex: 39.585" style={{marginTop:4}}/></label>
       {!form.editId&&<label style={{fontSize:12,color:D.text3}}>Corretagem/taxas ({currency}, opcional)<input type="number" step="0.01" value={form.corretagem||""} onChange={e=>setForm(f=>({...f,corretagem:e.target.value}))} placeholder="Ex: 3.00" style={{marginTop:4}}/></label>}</>}
       {isRFForm&&<><label style={{fontSize:12,color:D.text3}}>Descrição<input value={form.descricao||""} onChange={e=>setForm(f=>({...f,descricao:e.target.value}))} style={{marginTop:4}}/></label><label style={{fontSize:12,color:D.text3}}>Valor investido ({currency})<input type="number" value={form.valorInvestido||""} onChange={e=>setForm(f=>({...f,valorInvestido:e.target.value}))} style={{marginTop:4}}/></label><label style={{fontSize:12,color:D.text3}}>Índice<select value={form.indice||"CDI"} onChange={e=>setForm(f=>({...f,indice:e.target.value}))} style={{marginTop:4}}>{INDICES_RF.map(i=><option key={i}>{i}</option>)}</select></label>{(form.indice||"CDI")!=="Prefixado"&&<><label style={{fontSize:12,color:D.text3}}>Tipo<select value={form.rfTipo||"pct"} onChange={e=>setForm(f=>({...f,rfTipo:e.target.value}))} style={{marginTop:4}}><option value="pct">% do índice</option><option value="mais">Índice + %</option></select></label>{(form.rfTipo||"pct")==="pct"?<label style={{fontSize:12,color:D.text3}}>% do índice<input type="number" value={form.pctIndice||""} onChange={e=>setForm(f=>({...f,pctIndice:e.target.value}))} placeholder="Ex: 102" style={{marginTop:4}}/></label>:<label style={{fontSize:12,color:D.text3}}>Taxa adicional %<input type="number" value={form.taxaRF||""} onChange={e=>setForm(f=>({...f,taxaRF:e.target.value}))} placeholder="Ex: 9" style={{marginTop:4}}/></label>}</>}{(form.indice||"CDI")==="Prefixado"&&<label style={{fontSize:12,color:D.text3}}>Taxa prefixada %<input type="number" value={form.taxaRF||""} onChange={e=>setForm(f=>({...f,taxaRF:e.target.value}))} style={{marginTop:4}}/></label>}<label style={{fontSize:12,color:D.text3}}>Vencimento<input type="date" value={form.vencimento||""} onChange={e=>setForm(f=>({...f,vencimento:e.target.value}))} style={{marginTop:4}}/></label></>}
-      <label style={{fontSize:12,color:D.text3}}>Data de compra<input type="date" value={form.data||hoje.toISOString().slice(0,10)} onChange={e=>setForm(f=>({...f,data:e.target.value}))} style={{marginTop:4}}/></label>
+      <label style={{fontSize:12,color:D.text3}}>Data de compra<input type="date" value={form.data||hojeLocal()} onChange={e=>setForm(f=>({...f,data:e.target.value}))} style={{marginTop:4}}/></label>
       {data.bancos.length>0&&<label style={{fontSize:12,color:D.text3}}>Vincular ao banco<select value={form.bancoId||""} onChange={e=>setForm(f=>({...f,bancoId:e.target.value}))} style={{marginTop:4}}><option value="">Nenhum</option>{data.bancos.map(b=><option key={b.id} value={b.id}>{b.nome}</option>)}</select></label>}
       {!form.editId&&form.bancoId&&<label style={{fontSize:12,color:D.text2,display:"flex",alignItems:"center",gap:8,marginTop:8,cursor:"pointer"}}><input type="checkbox" checked={form.debitarBanco!==false} onChange={e=>setForm(f=>({...f,debitarBanco:e.target.checked}))} style={{width:"auto"}}/>Debitar este valor da conta do banco (aplicação). Desmarque se o dinheiro já está na corretora.</label>}
       {!form.editId&&form.bancoId&&form.debitarBanco!==false&&(()=>{
@@ -2766,7 +2800,7 @@ function InvestimentosTab({data,setData,currency,profileId,userId}){
         <p style={{fontSize:11,color:D.text3,margin:"0 0 12px",lineHeight:1.5}}>Valor de mercado: {fmtM(valorMercado(inv),currency)} · aplicado: {fmtM(valorAplicado(inv),currency)}. Ajuste abaixo para o que <b>realmente caiu na conta</b> (após IR/taxas, se houver).</p>
         <label style={{fontSize:12,color:D.text3}}>Valor que voltou ({currency})<input type="number" value={resgateForm.valor||""} onChange={e=>setResgateForm(f=>({...f,valor:e.target.value}))} style={{marginTop:4}}/></label>
         <label style={{fontSize:12,color:D.text3,display:"block",marginTop:8}}>Creditar no banco<select value={resgateForm.bancoId||""} onChange={e=>setResgateForm(f=>({...f,bancoId:e.target.value}))} style={{marginTop:4}}><option value="">Não creditar (só remover)</option>{data.bancos.map(b=><option key={b.id} value={b.id}>{b.nome}</option>)}</select></label>
-        <div style={{display:"flex",gap:8,justifyContent:"flex-end",marginTop:14}}><Btn outline color={D.text3} onClick={()=>setModalResgate(null)}>Cancelar</Btn><Btn color={D.green} onClick={()=>{const v=parseFloat(resgateForm.valor)||0;const bid=resgateForm.bancoId;setData(d=>({...d,investimentos:d.investimentos.filter(x=>x.id!==inv.id),transacoes:(bid&&v>0)?[...d.transacoes,{id:uid(),tipo:"receita",descricao:`Resgate: ${inv.ticker||inv.descricao||inv.tipo}`,valor:v,categoria:"Resgate",data:hoje.toISOString().slice(0,10),bancoId:bid}]:d.transacoes}));setModalResgate(null);setResgateForm({});}}>Resgatar</Btn></div>
+        <div style={{display:"flex",gap:8,justifyContent:"flex-end",marginTop:14}}><Btn outline color={D.text3} onClick={()=>setModalResgate(null)}>Cancelar</Btn><Btn color={D.green} onClick={()=>{const v=parseFloat(resgateForm.valor)||0;const bid=resgateForm.bancoId;setData(d=>({...d,investimentos:d.investimentos.filter(x=>x.id!==inv.id),transacoes:(bid&&v>0)?[...d.transacoes,{id:uid(),tipo:"receita",descricao:`Resgate: ${inv.ticker||inv.descricao||inv.tipo}`,valor:v,categoria:"Resgate",data:hojeLocal(),bancoId:bid}]:d.transacoes}));setModalResgate(null);setResgateForm({});}}>Resgatar</Btn></div>
       </Modal>;
     })()}
     {modalAporte&&(()=>{const inv=data.investimentos.find(x=>x.id===modalAporte);if(!inv)return null;
@@ -2791,7 +2825,7 @@ function InvestimentosTab({data,setData,currency,profileId,userId}){
         <label style={{fontSize:12,color:D.text3}}>Quantidade comprada agora<input type="number" autoFocus value={aporteForm.quantidade||""} onChange={e=>setAporteForm(f=>({...f,quantidade:e.target.value}))} placeholder="Ex: 5" style={{marginTop:4}}/></label>
         <label style={{fontSize:12,color:D.text3}}>Preço pago por unidade ({currency})<input type="number" step="0.001" value={aporteForm.preco||""} onChange={e=>setAporteForm(f=>({...f,preco:e.target.value}))} placeholder="Ex: 39.585" style={{marginTop:4}}/></label>
         <label style={{fontSize:12,color:D.text3}}>Corretagem/taxas ({currency}, opcional)<input type="number" step="0.01" value={aporteForm.corretagem||""} onChange={e=>setAporteForm(f=>({...f,corretagem:e.target.value}))} placeholder="Ex: 3.00" style={{marginTop:4}}/></label>
-        <label style={{fontSize:12,color:D.text3}}>Data<input type="date" value={aporteForm.data||hoje.toISOString().slice(0,10)} onChange={e=>setAporteForm(f=>({...f,data:e.target.value}))} style={{marginTop:4}}/></label>
+        <label style={{fontSize:12,color:D.text3}}>Data<input type="date" value={aporteForm.data||hojeLocal()} onChange={e=>setAporteForm(f=>({...f,data:e.target.value}))} style={{marginTop:4}}/></label>
         {data.bancos.length>0&&<label style={{fontSize:12,color:D.text3}}>Debitar da conta<select value={aporteForm.bancoId!==undefined?aporteForm.bancoId:(inv.bancoId||"")} onChange={e=>setAporteForm(f=>({...f,bancoId:e.target.value}))} style={{marginTop:4}}><option value="">— não debitar —</option>{data.bancos.map(b=><option key={b.id} value={b.id}>{b.nome}</option>)}</select></label>}
         {qN>0&&pN>0&&<div style={{background:D.blue+"15",border:`1px solid ${D.blue}44`,borderRadius:8,padding:"10px 12px",marginTop:10}}>
           <p style={{fontSize:11,color:D.text3,margin:0}}>Depois do aporte</p>
@@ -2830,7 +2864,7 @@ function InvestimentosTab({data,setData,currency,profileId,userId}){
           Totais, série e yield usam SEMPRE o líquido. */}
       <label style={{fontSize:12,color:D.text3}}>IR retido na fonte ({currency}) <span style={{fontWeight:400}}>— opcional, típico em JCP</span><input type="number" value={divForm.irRetido||""} onChange={e=>setDivForm(f=>({...f,irRetido:e.target.value}))} placeholder="deixe vazio se isento" style={{marginTop:4}}/></label>
       <label style={{fontSize:12,color:D.text3}}>Tipo<select value={divForm.tipo||"Dividendo"} onChange={e=>setDivForm(f=>({...f,tipo:e.target.value}))} style={{marginTop:4}}><option>Dividendo</option><option>JCP</option><option>Rendimento FII</option><option>Rendimento ETF</option></select></label>
-      <label style={{fontSize:12,color:D.text3}}>Data de pagamento<input type="date" value={divForm.data||hoje.toISOString().slice(0,10)} onChange={e=>setDivForm(f=>({...f,data:e.target.value}))} style={{marginTop:4}}/></label>
+      <label style={{fontSize:12,color:D.text3}}>Data de pagamento<input type="date" value={divForm.data||hojeLocal()} onChange={e=>setDivForm(f=>({...f,data:e.target.value}))} style={{marginTop:4}}/></label>
       <div style={{display:"flex",gap:8,justifyContent:"flex-end"}}><Btn outline color={D.text3} onClick={()=>setModalDiv(false)}>Cancelar</Btn><Btn color={D.gold} onClick={saveDiv}>Salvar</Btn></div>
     </Modal>}
     {modalAg&&<Modal title={agForm.editId?"Editar agendamento":"Agendar provento"} onClose={()=>{setModalAg(false);setAgForm({});}}>
@@ -3106,7 +3140,7 @@ function SplitwiseTab({currency,userEmail,userId}){
     const membros=swData.membros.map(m=>m.nome);
     const selecionados=(form.divisao&&form.divisao.length)?form.divisao:membros;
     const porPessoa=parseFloat(form.valor)/selecionados.length;
-    const d={id:uid(),descricao:form.descricao,valor:parseFloat(form.valor),pagoPor:form.pagoPor,data:form.data||hoje.toISOString().slice(0,10),categoria:form.categoria||"Outros",divisao:selecionados.map(nome=>({nome,valor:porPessoa})),criadoPor:nomeUser,historico:[]};
+    const d={id:uid(),descricao:form.descricao,valor:parseFloat(form.valor),pagoPor:form.pagoPor,data:form.data||hojeLocal(),categoria:form.categoria||"Outros",divisao:selecionados.map(nome=>({nome,valor:porPessoa})),criadoPor:nomeUser,historico:[]};
     saveSW({...swData,despesas:[...swData.despesas,d]});setModal(null);setForm({});
     notificarGrupo(outrosMembros().map(m=>{
       const parte=(d.divisao.find(x=>x.nome===m.nome)?.valor)||0;
@@ -3135,14 +3169,14 @@ function SplitwiseTab({currency,userEmail,userId}){
 
   function registrarPagamento(){
     if(!form.de||!form.para||!form.valor)return;
-    const p={id:uid(),de:form.de,para:form.para,valor:parseFloat(form.valor),data:form.data||hoje.toISOString().slice(0,10),mesRef:form.mesRef||mesSel,quem:nomeUser};
+    const p={id:uid(),de:form.de,para:form.para,valor:parseFloat(form.valor),data:form.data||hojeLocal(),mesRef:form.mesRef||mesSel,quem:nomeUser};
     saveSW({...swData,pagamentos:[...swData.pagamentos,p]});setModal(null);setForm({});
     notificarGrupo(outrosMembros().map(m=>({email:m.email,title:"✅ Pagamento no Splitwise",body:`${nomeUser||p.de} registrou pagamento de ${fmtM(p.valor,currency)} (${p.de} → ${p.para})`,tag:`sw-${p.id}`})));
   }
 
   // Quita uma dívida do acerto de contas com 1 clique (registra o pagamento exato)
   function quitarDivida(de,para,valor){
-    const p={id:uid(),de,para,valor:Math.round(valor*100)/100,data:hoje.toISOString().slice(0,10),mesRef:mesSel,quem:nomeUser,settle:true};
+    const p={id:uid(),de,para,valor:Math.round(valor*100)/100,data:hojeLocal(),mesRef:mesSel,quem:nomeUser,settle:true};
     saveSW({...swData,pagamentos:[...swData.pagamentos,p]});
     notificarGrupo(outrosMembros().map(m=>({email:m.email,title:"✅ Pagamento no Splitwise",body:`${nomeUser||p.de} quitou ${fmtM(p.valor,currency)} (${p.de} → ${p.para})`,tag:`sw-${p.id}`})));
   }
@@ -3474,7 +3508,7 @@ function SplitwiseTab({currency,userEmail,userId}){
         <div style={{display:"flex",gap:6,flexWrap:"wrap"}}>{CATS.map(c=><button key={c.nome} onClick={()=>setForm(f=>({...f,categoria:c.nome}))} style={{border:`1px solid ${(form.categoria||"Outros")===c.nome?c.cor:D.border}`,background:(form.categoria||"Outros")===c.nome?c.cor+"22":"none",borderRadius:8,padding:"4px 8px",cursor:"pointer",fontSize:12,color:D.text2}}>{c.icone} {c.nome}</button>)}</div>
       </div>
       <label style={{fontSize:12,color:D.text3,marginTop:4,display:"block"}}>Pago por<select value={form.pagoPor||nomeUser} onChange={e=>setForm(f=>({...f,pagoPor:e.target.value}))} style={{marginTop:4}}>{swData.membros.map(m=><option key={m.nome}>{m.nome}</option>)}</select></label>
-      <label style={{fontSize:12,color:D.text3}}>Data<input type="date" value={form.data||hoje.toISOString().slice(0,10)} onChange={e=>setForm(f=>({...f,data:e.target.value}))} style={{marginTop:4}}/></label>
+      <label style={{fontSize:12,color:D.text3}}>Data<input type="date" value={form.data||hojeLocal()} onChange={e=>setForm(f=>({...f,data:e.target.value}))} style={{marginTop:4}}/></label>
       <div style={{marginTop:4}}>
         <p style={{fontSize:12,color:D.text3,marginBottom:6}}>Dividir entre:</p>
         {swData.membros.map(m=><label key={m.nome} style={{display:"flex",alignItems:"center",gap:8,fontSize:12,color:D.text2,marginBottom:6,cursor:"pointer"}}>
@@ -3494,7 +3528,7 @@ function SplitwiseTab({currency,userEmail,userId}){
         <div style={{display:"flex",gap:6,flexWrap:"wrap"}}>{CATS.map(c=><button key={c.nome} onClick={()=>setForm(f=>({...f,categoria:c.nome}))} style={{border:`1px solid ${(form.categoria||"Outros")===c.nome?c.cor:D.border}`,background:(form.categoria||"Outros")===c.nome?c.cor+"22":"none",borderRadius:8,padding:"4px 8px",cursor:"pointer",fontSize:12,color:D.text2}}>{c.icone} {c.nome}</button>)}</div>
       </div>
       <label style={{fontSize:12,color:D.text3,marginTop:4,display:"block"}}>Pago por<select value={form.pagoPor||nomeUser} onChange={e=>setForm(f=>({...f,pagoPor:e.target.value}))} style={{marginTop:4}}>{swData.membros.map(m=><option key={m.nome}>{m.nome}</option>)}</select></label>
-      <label style={{fontSize:12,color:D.text3}}>Data<input type="date" value={form.data||hoje.toISOString().slice(0,10)} onChange={e=>setForm(f=>({...f,data:e.target.value}))} style={{marginTop:4}}/></label>
+      <label style={{fontSize:12,color:D.text3}}>Data<input type="date" value={form.data||hojeLocal()} onChange={e=>setForm(f=>({...f,data:e.target.value}))} style={{marginTop:4}}/></label>
       <div style={{marginTop:4}}>
         <p style={{fontSize:12,color:D.text3,marginBottom:6}}>Dividir entre:</p>
         {swData.membros.map(m=><label key={m.nome} style={{display:"flex",alignItems:"center",gap:8,fontSize:12,color:D.text2,marginBottom:6,cursor:"pointer"}}>
@@ -3516,7 +3550,7 @@ function SplitwiseTab({currency,userEmail,userId}){
       <label style={{fontSize:12,color:D.text3}}>Quem pagou<select value={form.de||nomeUser} onChange={e=>setForm(f=>({...f,de:e.target.value}))} style={{marginTop:4}}>{swData.membros.map(m=><option key={m.nome}>{m.nome}</option>)}</select></label>
       <label style={{fontSize:12,color:D.text3}}>Para quem<select value={form.para||""} onChange={e=>setForm(f=>({...f,para:e.target.value}))} style={{marginTop:4}}><option value="">Selecione...</option>{swData.membros.filter(m=>m.nome!==form.de).map(m=><option key={m.nome}>{m.nome}</option>)}</select></label>
       <label style={{fontSize:12,color:D.text3}}>Valor ({currency})<input type="number" value={form.valor||""} onChange={e=>setForm(f=>({...f,valor:e.target.value}))} style={{marginTop:4}}/></label>
-      <label style={{fontSize:12,color:D.text3}}>Data<input type="date" value={form.data||hoje.toISOString().slice(0,10)} onChange={e=>setForm(f=>({...f,data:e.target.value}))} style={{marginTop:4}}/></label>
+      <label style={{fontSize:12,color:D.text3}}>Data<input type="date" value={form.data||hojeLocal()} onChange={e=>setForm(f=>({...f,data:e.target.value}))} style={{marginTop:4}}/></label>
       <label style={{fontSize:12,color:D.text3}}>Referente ao mês<input type="month" value={form.mesRef||mesSel} onChange={e=>setForm(f=>({...f,mesRef:e.target.value}))} style={{marginTop:4}}/></label>
       <p style={{fontSize:10,color:D.text3,margin:"4px 0 0",lineHeight:1.4}}>O mês que este pagamento quita — ex: a Carol pagou em julho o fechamento de junho → escolha junho.</p>
       <div style={{display:"flex",gap:8,justifyContent:"flex-end"}}><Btn outline color={D.text3} onClick={()=>setModal(null)}>Cancelar</Btn><Btn color={D.blue} onClick={registrarPagamento}>Registrar</Btn></div>
@@ -4580,7 +4614,7 @@ function AnaliseTab({data,setData,investimentos:investimentosTodos,profileId,mar
 // helpers de ciclo de fatura → src/calc.mjs
 
 function CartaoTab({data,setData,currency,mes}){
-  const hojeStr=new Date().toISOString().slice(0,10);
+  const hojeStr=hojeLocal();
   const [histAberto,setHistAberto]=useState({});
   const [pagForm,setPagForm]=useState({cartaoId:"",bancoOrigemId:"",valor:"",data:hojeStr});
   const sBanco=b=>{const txs=data.transacoes.filter(t=>t.bancoId===b.id);return(b.saldoInicial||0)+txs.filter(t=>t.tipo==="receita").reduce((a,x)=>a+x.valor,0)-txs.filter(t=>t.tipo==="despesa").reduce((a,x)=>a+x.valor,0);};
@@ -4726,47 +4760,6 @@ function CartaoTab({data,setData,currency,mes}){
 // ── Motor de recorrência: decide se/quando lançar (testado em isolado) ────────
 // Retorna a data "YYYY-MM-DD" a lançar, ou null. Lança no máx. 1 ocorrência por
 // carga do app (não preenche retroativamente vários períodos perdidos).
-function proximoLancamentoRec(rec, datasLancadas, hojeD){
-  const freq = rec.frequencia || "mensal";
-  const pad = n => String(n).padStart(2,"0");
-  const ymd = d => `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`;
-  const parse = s => new Date(s+"T00:00:00");
-  const datas = (datasLancadas||[]).slice().sort();
-  const ultima = datas.length ? datas[datas.length-1] : null;
-
-  if(freq==="semanal"){
-    const alvoWd = (rec.diaSemana!=null ? +rec.diaSemana : 1); // 0=Dom..6=Sáb
-    const inicioSemana = new Date(hojeD); inicioSemana.setHours(0,0,0,0);
-    inicioSemana.setDate(hojeD.getDate()-hojeD.getDay()); // domingo desta semana
-    const jaNestaSemana = datas.some(d=> parse(d) >= inicioSemana);
-    if(jaNestaSemana) return null;
-    const alvo = new Date(inicioSemana); alvo.setDate(inicioSemana.getDate()+alvoWd);
-    const hojeZero = new Date(hojeD); hojeZero.setHours(0,0,0,0);
-    if(hojeZero < alvo) return null;
-    return ymd(alvo);
-  }
-  if(freq==="quinzenal"){
-    // a cada 2 semanas, ancorado num dia da semana (ex: financiamento toda 2ª segunda)
-    const alvoWd = (rec.diaSemana!=null ? +rec.diaSemana : 1);
-    const inicioSemana = new Date(hojeD); inicioSemana.setHours(0,0,0,0);
-    inicioSemana.setDate(hojeD.getDate()-hojeD.getDay());
-    const alvo = new Date(inicioSemana); alvo.setDate(inicioSemana.getDate()+alvoWd);
-    const hojeZero = new Date(hojeD); hojeZero.setHours(0,0,0,0);
-    if(hojeZero < alvo) return null;              // ainda não chegou o dia-alvo desta semana
-    if(!ultima) return ymd(alvo);                 // 1ª vez: ancora nesta semana
-    const diff = Math.round((alvo.getTime() - parse(ultima).getTime())/86400000);
-    if(diff>0 && diff%14===0) return ymd(alvo);   // só nas semanas alternadas (14, 28, ...)
-    return null;
-  }
-  // mensal (padrão e legado)
-  const dia = rec.dia || 1;
-  const mAtual=hojeD.getMonth(), aAtual=hojeD.getFullYear();
-  const jaNesteMes = datas.some(d=>{const x=parse(d);return x.getMonth()===mAtual&&x.getFullYear()===aAtual;});
-  if(jaNesteMes) return null;
-  if(hojeD.getDate() < dia) return null;
-  return `${aAtual}-${pad(mAtual+1)}-${pad(dia)}`;
-}
-
 // ── Relatórios Tab ────────────────────────────────────────────────────────────
 function RelatoriosTab({data,currency}){
   const [periodo,setPeriodo]=useState("mes:"+MES_ATUAL);  // "mes:<0-11>" | "ano" | "tudo"
@@ -4802,7 +4795,7 @@ function RelatoriosTab({data,currency}){
   txs.forEach(t=>{const k=t.bancoId||"sem";if(!porBanco[k])porBanco[k]={r:0,d:0};porBanco[k][t.tipo==="receita"?"r":"d"]+=(t.valor||0);});
   const bancoList=Object.entries(porBanco).map(([id,o])=>({nome:id==="sem"?"Sem banco":nomeBanco(id),...o}));
 
-  const labelPeriodo=periodo.startsWith("mes:")?`${MESES[+periodo.split(":")[1]]} ${ANO_ATUAL}`:periodo==="ano"?`Ano ${ANO_ATUAL}`:periodo==="intervalo"?`${dDe||"início"} a ${dAte||"hoje"}`:"Todo o histórico";
+  const labelPeriodo=periodo.startsWith("mes:")?rotuloMes(+periodo.split(":")[1]):periodo==="ano"?`Ano ${ANO_ATUAL}`:periodo==="intervalo"?`${dDe||"início"} a ${dAte||"hoje"}`:"Todo o histórico";
   const catsDisponiveis=[...new Set((data.transacoes||[]).map(t=>t.categoria).filter(Boolean))].sort((a,b)=>a.localeCompare(b));
 
   function baixarCSV(){
@@ -5085,7 +5078,7 @@ tbody tr:nth-child(even){background:#fafbfc}
       <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(150px,1fr))",gap:8}}>
         <label style={{fontSize:11,color:D.text3}}>Período
           <select value={periodo} onChange={e=>setPeriodo(e.target.value)} style={{marginTop:4}}>
-            {MESES.map((m,i)=><option key={i} value={"mes:"+i}>{m} {ANO_ATUAL}</option>)}
+            {MESES_OPC.map(i=><option key={i} value={"mes:"+i}>{rotuloMes(i)}</option>)}
             <option value="ano">Ano {ANO_ATUAL} (todos os meses)</option>
             <option value="intervalo">Intervalo de datas…</option>
             <option value="tudo">Todo o histórico</option>
@@ -5208,7 +5201,7 @@ function AppInner(){
     navigator.serviceWorker.register("/sw.js").then(r=>{try{r.update();}catch{}}).catch(()=>{});
   },[]);
   // Escopado por user_id (session já foi lida acima) — nunca lê o cache de OUTRA conta.
-  const [allData,setAllData]=useState(()=>{const u=session?.user?.id;return(u&&lsGet(kAllProfiles(u)))||EMPTY_ALL;});
+  const [allData,setAllData]=useState(()=>{const u=session?.user?.id;return u?motor.abrir(u):EMPTY_ALL;});
   const [syncing,setSyncing]=useState(false);
   const [profileId,setProfileId]=useState(()=>{const u=session?.user?.id;return(u&&lsGet(kActiveProfile(u)))||"br";});
   const [tab,setTab]=useState(0);
@@ -5225,8 +5218,46 @@ function AppInner(){
   // Trava de segurança: só permite salvar no Supabase DEPOIS de carregar com sucesso.
   // Evita que uma leitura falha (ex: Supabase acordando da pausa) sobrescreva dados bons com vazio.
   const loadOk=useRef(false);
-  const editouSemNuvem=useRef(false); // edições feitas enquanto a nuvem estava fora
-  const ultimaEdicaoLocal=useRef(0);
+  // Quantas vezes a nuvem já respondeu nesta sessão. As rotinas automáticas
+  // (recorrência, foto mensal) esperam por isto: rodando antes, elas editavam
+  // o cache velho e ele era empurrado por cima do que outro aparelho salvou.
+  const [carregado,setCarregado]=useState(0);
+  const [recAviso,setRecAviso]=useState(null); // recorrentes recém-lançados: [{pid,id,...}]
+  const [diaHoje,setDiaHoje]=useState(hojeLocal);
+  const [estadoSync,setEstadoSync]=useState("");
+  const agendarSave=(ms=1200)=>{
+    const id=session?.user?.id;if(!id||!loadOk.current)return; // sem nuvem: fica pendente no aparelho
+    clearTimeout(saveTimer.current);
+    saveTimer.current=setTimeout(()=>salvarNuvem(id).catch(()=>{}),ms);
+  };
+  // ÚNICO caminho de edição de allData: guarda no aparelho na hora e agenda a nuvem
+  const editarTudo=fn=>setAllData(all=>{
+    const novo=fn(all);
+    if(novo===all)return all;
+    if(session?.user?.id){motor.registrar(session.user.id,novo);agendarSave();}
+    return novo;
+  });
+  useEffect(()=>{
+    const fn=e=>setEstadoSync(e);_estadoOuvintes.add(fn);
+    // A nuvem trouxe novidade de outro aparelho: aplica SEM perder o que foi
+    // digitado aqui enquanto ela respondia
+    _aoMesclar=(id,antes,junto)=>{
+      if(lsGet("session")?.user?.id!==id)return;
+      setAllData(cur=>{const novo=cur===antes?junto:mesclar3(antes,cur,junto);motor.ajustar(id,novo);return novo;});
+    };
+    try{navigator.storage?.persist?.();}catch{}    // pede ao navegador para não descartar os dados
+    // Saindo do app: manda já, sem esperar o atraso. Se não der tempo, a marca
+    // de pendente garante o envio na próxima abertura.
+    const saindo=()=>{const id=lsGet("session")?.user?.id;if(id&&loadOk.current&&motor.temPendente(id)){clearTimeout(saveTimer.current);salvarNuvem(id).catch(()=>{});}};
+    const vis=()=>{
+      if(document.visibilityState==="hidden"){saindo();return;}
+      const n=new Date();
+      if(n.getMonth()!==MES_ATUAL||n.getFullYear()!==ANO_ATUAL){location.reload();return;} // virou o mês com o app aberto
+      setDiaHoje(hojeLocal());
+    };
+    document.addEventListener("visibilitychange",vis);window.addEventListener("pagehide",saindo);
+    return()=>{_estadoOuvintes.delete(fn);_aoMesclar=()=>{};document.removeEventListener("visibilitychange",vis);window.removeEventListener("pagehide",saindo);};
+  },[]);
   const vigiaLigado=useRef(false);
   useEffect(()=>{
     if(vigiaLigado.current)return;vigiaLigado.current=true;
@@ -5281,28 +5312,11 @@ function AppInner(){
     if(!session)return;
     let cancelado=false;
     async function puxar(){
-      if(cancelado||!loadOk.current||_pendenteDeSalvar){console.log("[puxar] pulado — loadOk:",loadOk.current,"pendente:",_pendenteDeSalvar);return;}
-      if(Date.now()-ultimaEdicaoLocal.current<4000){console.log("[puxar] pulado — edição recente");return;}
-      try{
-        const sess=lsGet("session")||session;
-        console.log("[puxar] consultando a nuvem…");
-        // Só pede o timestamp primeiro (~200 bytes) — o payload completo (~16KB)
-        // só é buscado se a nuvem realmente estiver mais nova que o local.
-        const cloudUpdatedAt=await supa.loadTs(sess.token,sess.user.id);
-        if(cancelado)return;
-        if(!cloudUpdatedAt){console.log("[puxar] sem dados na nuvem");return;}
-        const cloudTs=parseSupaTs(cloudUpdatedAt);
-        const localTs=parseInt(lsGet(kAllProfilesTs(sess.user.id))||"0",10);
-        console.log("[puxar] nuvem:",new Date(cloudTs).toISOString(),"local:",new Date(localTs).toISOString(),cloudTs>localTs?"→ TRAZENDO":"→ já atualizado");
-        if(cloudTs>localTs){ // outro aparelho salvou algo mais novo — busca o payload completo agora
-          const r=await supa.load(sess.token,sess.user.id);
-          if(cancelado||!r)return;
-          delete r.__updated_at;
-          setAllData(r);
-          lsSet(kAllProfiles(sess.user.id),r);
-          lsSet(kAllProfilesTs(sess.user.id),String(cloudTs));
-        }
-      }catch(e){console.log("[puxar] ERRO:",e?.message||e);} // logado por enquanto para diagnóstico
+      if(cancelado||!loadOk.current||document.visibilityState==="hidden")return;
+      const id=lsGet("session")?.user?.id;if(!id)return;
+      // Consulta só o carimbo (~200 bytes); o payload completo só vem se outro
+      // aparelho salvou, e aí é JUNTADO ao local, nunca trocado por ele.
+      try{await motor.sincronizar(id);}catch(e){console.log("[puxar] ERRO:",e?.message||e);}
     }
     const iv=setInterval(puxar,25000);
     const aoFoco=()=>{if(document.visibilityState==="visible")puxar();};
@@ -5342,7 +5356,7 @@ function AppInner(){
   },[session,allData]);
 
   // Migração de fonte + limpeza do dy em fração. Roda ANTES de qualquer
-  // gravação: a trava do salvarComRetry remove dado de mercado sem
+  // gravação: a trava do sanitizarParaNuvem remove dado de mercado sem
   // `fonteCotacao`, e sem esta passada os 22 ativos existentes perderiam preço
   // (medido no dry-run de 25/08/2026: 22 reprovariam, 0 depois da migração).
   // "legado" é honesto — não sabemos se veio do Worker ou do modelo.
@@ -5354,17 +5368,14 @@ function AppInner(){
   useEffect(()=>{
     if(!session||migDone.current||!allData||!loadOk.current)return;
     migDone.current=true;
-    setAllData(all=>{
+    editarTudo(all=>{
       const {marcado,n}=marcaFonteLegado(all);
       const {limpo,n:limpos}=limpaDyDeFonteDuvidosa(marcado);
       if(!n&&!limpos)return all;
       console.log(`[fonte] migração: ${n} ativo(s) marcados como "legado", ${limpos} dy de fonte duvidosa apagado(s)`);
-      const uid=session.user.id;
-      try{lsSet(kAllProfiles(uid),limpo);}catch{}
-      salvarComRetry(uid,limpo).catch(()=>{});
       return limpo;
     });
-  },[session,allData]);
+  },[session,allData,carregado]);
 
   // Backfill do vínculo provento→ativo (uma vez, idempotente). Registros
   // anteriores ao Bloco 4 não têm `investimentoId` e casam só por ticker, o que
@@ -5381,12 +5392,12 @@ function AppInner(){
       console.log(`[proventos] backfill: ${n} vínculo(s) preenchido(s) em ${pid}`);
       return {...d,dividendos};
     });
-  },[session,allData,profileId]);
+  },[session,allData,profileId,carregado]);
 
   // Fila de fotos de NF → Storage. Sobe o que estiver pendente e grava o
   // `nfPath` de volta na transação. Duas origens alimentam esta fila:
   //  1. anexo novo cujo upload falhou (offline) — a foto nunca entra no perfil;
-  //  2. base64 que a trava do salvarComRetry barrou, ou que já estava na nuvem
+  //  2. base64 que a trava do sanitizarParaNuvem barrou, ou que já estava na nuvem
   //     gravado por uma versão anterior do app: aba antiga deixada aberta,
   //     outro aparelho que ainda não recarregou, ou import de um export legado.
   //     Este efeito carrega, sobe e limpa — é a auto-cura, e o mesmo caminho
@@ -5405,15 +5416,13 @@ function AppInner(){
         const {ok,falhou}=await drenar(session.user.id);
         if(falhou.length)console.warn("[nf] upload pendente falhou:",falhou);
         if(cancelado||!ok.length)return;
-        setAllData(all=>{
+        editarTudo(all=>{
           const novo={...all};
           for(const {perfil,txId,nfPath} of ok){
             const p=novo[perfil];if(!p||typeof p!=="object")continue;
             novo[perfil]={...p,transacoes:(p.transacoes||[]).map(t=>
               t&&String(t.id)===String(txId)?{...t,nfPath,nfPendente:false,nfImg:null}:t)};
           }
-          if(session?.user?.id)lsSet(kAllProfiles(session.user.id),novo);
-          salvarComRetry(session.user.id,novo).catch(()=>{});
           return novo;
         });
       }catch(e){console.warn("[nf] fila:",e?.message||e);}
@@ -5428,7 +5437,6 @@ function AppInner(){
   useEffect(()=>{
     if(!session) return;
     loadOk.current=false;
-    editouSemNuvem.current=false;
     setSyncErro(false);
     setSyncEsgotado(false); // sessão/token novo — recomeça do zero
     let cancelado=false;
@@ -5454,43 +5462,14 @@ function AppInner(){
           const ns=await renovarSessao();
           if(ns){sess=ns;setSession(ns);}
         }
-        let r;
-        try{r=await supa.load(sess.token,sess.user.id);}
-        catch(e){
-          if(e?.status===401){const ns=await renovarSessao();if(!ns)throw e;sess=ns;setSession(ns);r=await supa.load(ns.token,ns.user.id);}
-          else throw e;
-        }
+        // Junta aparelho e nuvem (e envia o que estava pendente daqui)
+        const tudo=await motor.sincronizar(sess.user.id);
         if(cancelado)return;
-        if(r){
-          // Proteção por timestamp: se o que está NESTE aparelho foi salvo
-          // localmente DEPOIS do último save aceito pela nuvem (ex.: a nuvem
-          // ficou fora de ar por dias e você seguiu lançando), o local é a
-          // verdade — a nuvem velha NUNCA sobrescreve o local mais novo.
-          const localTs=parseInt(lsGet(kAllProfilesTs(sess.user.id))||"0",10);
-          const cloudTs=parseSupaTs(r.__updated_at);
-          delete r.__updated_at; // nunca deixa esse carimbo entrar em all_profiles / na nuvem
-          const localMaisNovo=localTs>0&&cloudTs>0&&localTs>cloudTs;
-          if(editouSemNuvem.current||localMaisNovo){
-            loadOk.current=true;
-            const local=lsGet(kAllProfiles(sess.user.id));
-            if(local){try{await salvarComRetry(sess.user.id,local);}catch{}}
-          }else{
-            setAllData(r);
-            lsSet(kAllProfiles(sess.user.id),r);
-            lsSet(kAllProfilesTs(sess.user.id),String(cloudTs||Date.now()));
-            loadOk.current=true;
-            backupAutomatico(r); // 1×/dia, silencioso
-            sincronizarAgendaPush(r); // push: agenda dos próximos 7 dias
-          }
-        }else{
-          // load retornou null = conta sem dados na nuvem.
-          const local=lsGet(kAllProfiles(sess.user.id));
-          const temConteudo=local&&Object.values(local).some(p=>p&&((p.transacoes?.length)||(p.investimentos?.length)||(p.bancos?.length)));
-          loadOk.current=true;
-          if(temConteudo){
-            try{await salvarComRetry(sess.user.id,local);}catch{}
-            backupAutomatico(local);
-          }
+        loadOk.current=true;_pendenteDeSalvar=false;setSaveErro("");
+        setCarregado(n=>n+1);
+        if(tudo&&Object.values(tudo).some(p=>p&&(p.transacoes?.length||p.investimentos?.length||p.bancos?.length))){
+          backupAutomatico(tudo);      // 1×/dia, silencioso
+          sincronizarAgendaPush(tudo); // push: agenda dos próximos 7 dias
         }
         setSyncErro(false);
         setSyncing(false);
@@ -5563,17 +5542,14 @@ function AppInner(){
       if(!bkp){alert("Este backup está vazio ou não pôde ser lido.");return;}
       try{await com401(t=>supa.backupInsert(t,semFotos(allData)));}catch{}
       const restaurado=mesclarFotos(bkp,allData);
-      setAllData(restaurado);
-      if(session?.user?.id)lsSet(kAllProfiles(session.user.id),restaurado);
-      loadOk.current=true;
-      if(session){clearTimeout(saveTimer.current);saveTimer.current=setTimeout(()=>salvarComRetry(session.user.id,restaurado).catch(()=>{}),1500);}
+      editarTudo(()=>restaurado);
       setModalBk(null);
       alert("✅ Backup restaurado.");
     }catch{alert("Erro ao restaurar. Tente novamente.");}
   }
 
   // Transferência entre países: cria as duas pernas (e a taxa) de uma vez,
-  // nos DOIS perfis, com a mesma proteção do setData (loadOk + save debounced).
+  // nos DOIS perfis, pelo mesmo caminho do setData (editarTudo).
   function fazerTransferencia(){
     const de=transfForm.de,para=transfForm.para;
     const vEnv=parseFloat(transfForm.valorEnviado)||0;
@@ -5581,41 +5557,27 @@ function AppInner(){
     const taxa=parseFloat(transfForm.taxa)||0;
     if(!de||!para||de===para){alert("Escolha países de origem e destino diferentes.");return;}
     if(vEnv<=0||vRec<=0){alert("Preencha o valor enviado e o valor recebido.");return;}
-    const dt=transfForm.data||hoje.toISOString().slice(0,10);
+    const dt=transfForm.data||hojeLocal();
     const labelDe=PROFILES.find(p=>p.id===de)?.label||de;
     const labelPara=PROFILES.find(p=>p.id===para)?.label||para;
     const obs=transfForm.descricao?` — ${transfForm.descricao}`:"";
     const transfId=uid();
-    setAllData(all=>{
+    editarTudo(all=>{
       const pDe={...(all[de]||{...EMPTY})},pPara={...(all[para]||{...EMPTY})};
       const txsDe=[...(pDe.transacoes||[]),
         {id:uid(),tipo:"despesa",descricao:`Transf. → ${labelPara}${obs}`,valor:vEnv,categoria:"Transferência",data:dt,bancoId:transfForm.bancoDe||null,transfId},
         ...(taxa>0?[{id:uid(),tipo:"despesa",descricao:`Taxa de remessa → ${labelPara}`,valor:taxa,categoria:"Câmbio",data:dt,bancoId:transfForm.bancoDe||null,transfId}]:[])];
       const txsPara=[...(pPara.transacoes||[]),
         {id:uid(),tipo:"receita",descricao:`Transf. ← ${labelDe}${obs}`,valor:vRec,categoria:"Transferência",data:dt,bancoId:transfForm.bancoPara||null,transfId}];
-      const updated={...all,[de]:{...pDe,transacoes:txsDe},[para]:{...pPara,transacoes:txsPara}};
-      if(session?.user?.id)lsSet(kAllProfiles(session.user.id),updated);
-      if(session&&loadOk.current){
-        clearTimeout(saveTimer.current);
-        saveTimer.current=setTimeout(()=>salvarComRetry(session.user.id,updated).catch(()=>{}),1500);
-      }else if(session){editouSemNuvem.current=true;}
-      return updated;
+      return {...all,[de]:{...pDe,transacoes:txsDe},[para]:{...pPara,transacoes:txsPara}};
     });
     setModalTransf(false);setTransfForm({});
   }
 
-  function setData(upd){ultimaEdicaoLocal.current=Date.now();setAllData(all=>{
+  function setData(upd){editarTudo(all=>{
     const prev=all[profileId]||{...EMPTY};
     const next=typeof upd==="function"?upd(prev):{...prev,...upd};
-    const updated={...all,[profileId]:next};
-    if(session?.user?.id)lsSet(kAllProfiles(session.user.id),updated);
-    // Só envia ao Supabase se a leitura inicial tiver dado certo (loadOk).
-    // Assim nunca salvamos vazio por cima de dados bons quando a nuvem está fora.
-    if(session&&loadOk.current){
-      clearTimeout(saveTimer.current);
-      saveTimer.current=setTimeout(()=>salvarComRetry(session.user.id,updated).catch(()=>{}),1500);
-    }else if(session){editouSemNuvem.current=true;}
-    return updated;
+    return next===prev?all:{...all,[profileId]:next};
   });}
   function handleLogin(t,u,rt){
     const s={token:t,user:u,refresh:rt||null,ts:Date.now()};
@@ -5625,10 +5587,19 @@ function AppInner(){
     // com a nuvem terminar (bug real, 16/07/2026). Troca já para o cache
     // DESTE usuário (ou vazio, se for a 1ª vez).
     const uid2=u?.id;
-    setAllData((uid2&&lsGet(kAllProfiles(uid2)))||EMPTY_ALL);
+    setAllData(uid2?motor.abrir(uid2):EMPTY_ALL);
     setProfileId((uid2&&lsGet(kActiveProfile(uid2)))||"br");
   }
   async function handleLogout(){
+    // O que ainda não subiu: tenta agora (até 6s). Se não der, NÃO apaga o cache
+    // — ele é escopado por conta e sobe no próximo login. Antes, sair com
+    // lançamento pendente o apagava sem aviso.
+    const uidSai=session?.user?.id;
+    clearTimeout(saveTimer.current);
+    if(uidSai&&motor.temPendente(uidSai)&&loadOk.current)await Promise.race([salvarNuvem(uidSai).catch(()=>{}),new Promise(r=>setTimeout(r,6000))]);
+    const ficaPendente=!!uidSai&&motor.temPendente(uidSai);
+    if(ficaPendente&&!window.confirm("Há lançamentos que ainda não subiram para a nuvem.\n\nEles ficam guardados neste aparelho e sobem quando você entrar de novo com esta mesma conta. Sair mesmo assim?"))return;
+    motor.fechar();
     // Logout local imediato — não trava se o Supabase estiver fora
     try{ if(session) supa.signOut(session.token).catch(()=>{}); }catch{}
     // Limpa o cache DESTA conta e a sessão, sempre — independente da resposta
@@ -5637,8 +5608,12 @@ function AppInner(){
     try{
       const uid2=session?.user?.id;
       if(uid2){
-        localStorage.removeItem(kAllProfiles(uid2));
-        localStorage.removeItem(kAllProfilesTs(uid2));
+        if(!ficaPendente){
+          localStorage.removeItem(kAllProfiles(uid2));
+          localStorage.removeItem(kAllProfilesTs(uid2));
+          localStorage.removeItem(`sync_base:${uid2}`);
+          localStorage.removeItem(`sync_pend:${uid2}`);
+        }
         localStorage.removeItem(kActiveProfile(uid2));
         // Chaves do Splitwise (kSwGrupos etc.) NÃO são limpas aqui de propósito
         // (decisão do Leo, 19/07/2026): o escopo por user_id já impede vazamento
@@ -5665,25 +5640,47 @@ function AppInner(){
   }
   useEffect(()=>{if(session?.user?.id)lsSet(kActiveProfile(session.user.id),profileId);setTab(0);},[profileId,session?.user?.id]);
 
+  // Recorrentes: lança tudo que venceu desde o último, nos TRÊS perfis (antes só
+  // o perfil aberto, e só a ocorrência do período atual). Espera a nuvem
+  // responder, e roda de novo ao virar o dia ou ao criar/editar uma recorrência.
   useEffect(()=>{
-    if(!session)return;
-    const prof=allData[profileId];
-    if(!prof||!prof.recorrencias?.length)return;
-    const hojeD=new Date();
-    prof.recorrencias.forEach(rec=>{
-      const datasLancadas=(prof.transacoes||[]).filter(t=>t.recorrenciaId===rec.id).map(t=>t.data);
-      const dataLanc=proximoLancamentoRec(rec,datasLancadas,hojeD);
-      // Respeita a "primeira parcela": nada é lançado antes de rec.inicio
-      if(dataLanc&&(!rec.inicio||dataLanc>=rec.inicio)){setData(d=>({...d,transacoes:[...d.transacoes,{id:uid(),tipo:rec.tipo,descricao:rec.descricao,valor:rec.valor,categoria:rec.categoria,data:dataLanc,bancoId:rec.bancoId||null,recorrenciaId:rec.id}]}));}
+    if(!session||!carregado||!loadOk.current)return;
+    const novos=[],marcas={};
+    for(const {id:pid} of PROFILES){
+      const p=allData[pid];if(!Array.isArray(p?.recorrencias))continue;
+      let txs=p.transacoes||[];
+      for(const rec of p.recorrencias){
+        if(!rec?.id)continue;
+        const minhas=txs.filter(t=>t&&t.recorrenciaId===rec.id&&t.data).map(t=>t.data);
+        for(const data of pendentesRecorrencia(rec,txs,diaHoje)){
+          // id previsível: se dois aparelhos lançarem a mesma, a junção vê uma só
+          const t={id:`rec_${rec.id}_${data}`,tipo:rec.tipo,descricao:rec.descricao,valor:rec.valor,categoria:rec.categoria,data,bancoId:rec.bancoId||null,recorrenciaId:rec.id};
+          novos.push({pid,...t});minhas.push(data);txs=[...txs,t];
+        }
+        const ult=[rec.ultimoLanc,...minhas].filter(d=>d&&d<=diaHoje).sort().pop()||null;
+        if(ult&&ult!==rec.ultimoLanc)(marcas[pid]=marcas[pid]||{})[rec.id]=ult;
+      }
+    }
+    if(!novos.length&&!Object.keys(marcas).length)return;
+    editarTudo(all=>{
+      const out={...all};
+      for(const {id:pid} of PROFILES){
+        const p=out[pid],meus=novos.filter(n=>n.pid===pid);if(!p||(!meus.length&&!marcas[pid]))continue;
+        const tem=new Set((p.transacoes||[]).map(t=>t.id));
+        out[pid]={...p,transacoes:[...(p.transacoes||[]),...meus.filter(n=>!tem.has(n.id)).map(({pid:_,...t})=>t)],
+          recorrencias:p.recorrencias.map(r=>marcas[pid]?.[r.id]?{...r,ultimoLanc:marcas[pid][r.id]}:r)};
+      }
+      return out;
     });
-  },[profileId,session]);
+    if(novos.length)setRecAviso(a=>[...(a||[]),...novos]);
+  },[session,carregado,diaHoje,...PROFILES.map(p=>allData[p.id]?.recorrencias)]);
 
   const snapDone=useRef(false);
   useEffect(()=>{
     snapDone.current=false;
   },[profileId]);
   useEffect(()=>{
-    if(!session||snapDone.current)return;
+    if(!session||!carregado||snapDone.current)return;
     const prof=allData[profileId];
     if(!prof)return;
     const t=setTimeout(()=>{
@@ -5722,11 +5719,11 @@ function AppInner(){
       snapDone.current=true;
     },3000);
     return()=>clearTimeout(t);
-  },[profileId,session]);
+  },[profileId,session,carregado]);
 
   // Decisão (08/08/2026): o export leva só `nfPath`, NUNCA base64. Ele é backup
   // dos dados financeiros; foto de NF é anexo e fica no Storage. O guard abaixo
-  // é redundante enquanto a trava do salvarComRetry funcionar — e é exatamente
+  // é redundante enquanto a trava do sanitizarParaNuvem funcionar — e é exatamente
   // por isso que fica: se alguém furar a trava, o arquivo exportado não vira o
   // veículo de volta (foi um export de 28/06 que documentou o incidente).
   function exportar(){const p={version:5,exportedAt:new Date().toISOString(),all_profiles:extraiFotosBase64(allData).limpo,watchlist_br:lsGet("watchlist_br")||[],watchlist_au:lsGet("watchlist_au")||[]};const b=new Blob([JSON.stringify(p,null,2)],{type:"application/json"});const u=URL.createObjectURL(b);const a=document.createElement("a");a.href=u;a.download=`financas_${new Date().toISOString().slice(0,10)}.json`;a.click();URL.revokeObjectURL(u);}
@@ -5740,7 +5737,7 @@ function AppInner(){
     const {limpo,fotos}=extraiFotosBase64(p.all_profiles);
     // enfileirar ANTES de descartar: um import antigo com foto não pode perdê-la
     if(fotos.length&&uid){try{await enfileirar(uid,fotos);}catch(err){alert(`Não consegui guardar ${fotos.length} foto(s) do arquivo (${err?.message||err}). Import cancelado para não perder as imagens.`);return;}}
-    if(uid)lsSet(kAllProfiles(uid),limpo);if(p.watchlist_br)lsSet("watchlist_br",p.watchlist_br);if(p.watchlist_au)lsSet("watchlist_au",p.watchlist_au);setAllData(limpo);if(session)salvarComRetry(uid,limpo).catch(()=>{});
+    if(p.watchlist_br)lsSet("watchlist_br",p.watchlist_br);if(p.watchlist_au)lsSet("watchlist_au",p.watchlist_au);editarTudo(()=>limpo);
     alert(fotos.length?`✅ Dados restaurados! ${fotos.length} foto(s) de NF na fila de envio.`:"✅ Dados restaurados!");}catch{alert("Arquivo inválido.");}};r.readAsText(file);e.target.value="";}
 
   // Link de recovery tem prioridade sobre uma sessão já existente — o usuário
@@ -5780,7 +5777,7 @@ function AppInner(){
         <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",width:"100%"}}>
           <div style={{display:"flex",alignItems:"center",gap:10}}>
           <img src="/logo.svg" alt="logo" style={{width:34,height:34,borderRadius:9,filter:`drop-shadow(0 0 8px ${D.green}66)`}}/>
-          <div><p style={{margin:0,fontSize:15,fontWeight:800,color:D.text}}>Controle Financeiro</p>{syncing&&<p style={{margin:0,fontSize:10,color:D.green}}>● sincronizando...</p>}{!syncing&&syncEsgotado&&<p style={{margin:0,fontSize:10,color:D.red}}>⚠ Não foi possível sincronizar. Recarregue a página.</p>}{!syncing&&syncErro&&!syncEsgotado&&<p style={{margin:0,fontSize:10,color:D.gold}}>⚠ sem nuvem — suas alterações estão salvas no aparelho · reconectando…</p>}{!syncing&&!syncErro&&saveErro&&<p style={{margin:0,fontSize:10,color:D.red}}>⚠ {saveErro}</p>}</div>
+          <div><p style={{margin:0,fontSize:15,fontWeight:800,color:D.text}}>Controle Financeiro</p>{syncing&&<p style={{margin:0,fontSize:10,color:D.green}}>● sincronizando...</p>}{!syncing&&syncEsgotado&&<p style={{margin:0,fontSize:10,color:D.red}}>⚠ Não foi possível sincronizar. Recarregue a página.</p>}{!syncing&&syncErro&&!syncEsgotado&&<p style={{margin:0,fontSize:10,color:D.gold}}>⚠ sem nuvem — suas alterações estão salvas no aparelho · reconectando…</p>}{!syncing&&!syncErro&&!saveErro&&estadoSync&&<p style={{margin:0,fontSize:10,color:estadoSync==="salvo"?D.text3:D.gold}}>{estadoSync==="salvo"?"✓ salvo na nuvem":"● salvando…"}</p>}{!syncing&&!syncErro&&saveErro&&<p style={{margin:0,fontSize:10,color:D.red}}>⚠ {saveErro}</p>}</div>
           </div>
           <button onClick={handleLogout} style={{padding:"5px 12px",borderRadius:16,fontSize:11,cursor:"pointer",background:D.red+"22",border:`1px solid ${D.red}44`,color:D.red,flexShrink:0}}>Sair</button>
         </div>
@@ -5804,12 +5801,20 @@ function AppInner(){
 
       {(tab===2||tab===3)&&<div style={{display:"flex",alignItems:"center",gap:8,marginBottom:"1rem"}}>
         <span style={{fontSize:12,color:D.text3}}>Mês:</span>
-        <select value={mes} onChange={e=>setMes(+e.target.value)} style={{width:"auto",padding:"5px 10px"}}>{MESES.map((m,i)=><option key={m} value={i}>{m} {ANO_ATUAL}</option>)}</select>
+        <select value={mes} onChange={e=>setMes(+e.target.value)} style={{width:"auto",padding:"5px 10px"}}>{MESES_OPC.map(i=><option key={i} value={i}>{rotuloMes(i)}</option>)}</select>
       </div>}
 
+      {recAviso&&<Card style={{border:`1px solid ${D.purple}55`,marginBottom:"1rem"}}>
+        <div style={{display:"flex",justifyContent:"space-between",gap:8}}>
+          <p style={{margin:0,fontSize:13,fontWeight:700,color:D.text}}>🔄 {recAviso.length===1?"1 recorrente lançado":`${recAviso.length} recorrentes lançados`} agora</p>
+          <button aria-label="Fechar aviso" onClick={()=>setRecAviso(null)} style={{border:"none",background:"none",cursor:"pointer",color:D.text3,fontSize:16}}>✕</button>
+        </div>
+        <div style={{maxHeight:150,overflowY:"auto",margin:"6px 0"}}>{recAviso.map(t=><p key={t.pid+t.id} style={{margin:"2px 0",fontSize:12,color:D.text2}}>{t.data.split("-").reverse().join("/")} · {t.descricao||"Sem descrição"} · {fmtM(t.valor,PROFILES.find(p=>p.id===t.pid)?.currency)}</p>)}</div>
+        <Btn sm outline color={D.text2} onClick={()=>{const ids=new Set(recAviso.map(t=>t.id));editarTudo(all=>{const o={...all};for(const pid of new Set(recAviso.map(t=>t.pid)))o[pid]={...o[pid],transacoes:o[pid].transacoes.filter(t=>!ids.has(t.id))};return o;});setRecAviso(null);}}>Desfazer</Btn>
+      </Card>}
       {tab===0&&<div style={{display:"flex",flexDirection:"column",gap:"1rem"}}>
         <Card glow style={{border:`1px solid ${D.green}44`}}>
-          <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8,flexWrap:"wrap"}}><p style={{fontSize:10,color:D.text3,textTransform:"uppercase",letterSpacing:"1px",marginBottom:6}}>Patrimônio Líquido Total</p><select value={mes} onChange={e=>setMes(+e.target.value)} style={{width:"auto",padding:"4px 8px",fontSize:11,background:"rgba(255,255,255,0.05)"}}>{MESES.map((m,i)=><option key={m} value={i}>{m.slice(0,3)} {ANO_ATUAL}</option>)}</select></div>
+          <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8,flexWrap:"wrap"}}><p style={{fontSize:10,color:D.text3,textTransform:"uppercase",letterSpacing:"1px",marginBottom:6}}>Patrimônio Líquido Total</p><select value={mes} onChange={e=>setMes(+e.target.value)} style={{width:"auto",padding:"4px 8px",fontSize:11,background:"rgba(255,255,255,0.05)"}}>{MESES_OPC.map(i=><option key={i} value={i}>{rotuloMes(i,true)}</option>)}</select></div>
           <p style={{textShadow:`0 0 26px ${D.green}55`,fontSize:"clamp(34px,7vw,44px)",fontWeight:800,color:D.green,textShadow:`0 0 20px ${D.green}66`}}>{fmtM(patrimonioLiq,currency)}</p>
           <p style={{fontSize:11,color:D.text3,marginTop:4}}>Bancos + Investimentos</p>
         </Card>
@@ -5819,7 +5824,7 @@ function AppInner(){
             <p style={{fontSize:10,color:D.text3,textTransform:"uppercase",letterSpacing:"1px",margin:0}}>🌍 Patrimônio Consolidado (3 países)</p>
             <div style={{display:"flex",gap:4,alignItems:"center"}}>
               {["BRL","AUD","USD"].map(m=><button key={m} onClick={()=>{setMoedaCons(m);lsSet("moeda_cons",m);}} style={{padding:"3px 9px",borderRadius:14,fontSize:10,cursor:"pointer",border:`1px solid ${moedaCons===m?D.blue:D.border}`,background:moedaCons===m?D.blue+"22":"transparent",color:moedaCons===m?D.blue:D.text3,fontWeight:moedaCons===m?700:400}}>{({BRL:"R$",AUD:"A$",USD:"US$"})[m]}</button>)}
-              <button onClick={()=>{setTransfForm({de:profileId,para:PROFILES.find(p=>p.id!==profileId)?.id,data:hoje.toISOString().slice(0,10)});setModalTransf(true);}} style={{padding:"3px 10px",borderRadius:14,fontSize:10,cursor:"pointer",border:`1px solid ${D.green}55`,background:D.green+"15",color:D.green,fontWeight:700}}>💱 Transferir</button>
+              <button onClick={()=>{setTransfForm({de:profileId,para:PROFILES.find(p=>p.id!==profileId)?.id,data:hojeLocal()});setModalTransf(true);}} style={{padding:"3px 10px",borderRadius:14,fontSize:10,cursor:"pointer",border:`1px solid ${D.green}55`,background:D.green+"15",color:D.green,fontWeight:700}}>💱 Transferir</button>
             </div>
           </div>
           {cambioErro&&!cambio&&<p style={{fontSize:13,color:D.gold}}>⚠ Câmbio indisponível agora. <button onClick={carregarCambio} style={{color:D.blue,background:"none",border:"none",cursor:"pointer",textDecoration:"underline"}}>Tentar de novo</button></p>}
@@ -5889,7 +5894,7 @@ function AppInner(){
           {grafico==="linha"&&<LineChart data={lineData} currency={currency}/>}
         </Card>
         {(()=>{ // 🔮 Projeção de caixa (90 dias) — matemática em calc.mjs, testada
-          const hs=hoje.toISOString().slice(0,10);
+          const hs=hojeLocal();
           const saldoHojeReal=data.bancos.reduce((a,b)=>a+(b.saldoInicial||0),0)+data.transacoes.reduce((a,t)=>(t.data&&t.data<=hs)?(a+(t.tipo==="receita"?(t.valor||0):-(t.valor||0))):a,0);
           const salM=data.salario?salarioMensal(data.salario.valor,data.salario.freq):0;
           const temRecReceita=(data.recorrencias||[]).some(r=>r.tipo==="receita");
@@ -5968,7 +5973,7 @@ function AppInner(){
       </div>}
 
       {tab===1&&<BancosTab data={data} setData={setData} currency={currency}/>}
-      {tab===2&&<LancamentosTab data={data} setData={setData} currency={currency} mes={mes} profileId={profileId}/>}
+      {tab===2&&<LancamentosTab setMes={setMes} data={data} setData={setData} currency={currency} mes={mes} profileId={profileId}/>}
       {tab===3&&<CartaoTab data={data} setData={setData} currency={currency} mes={mes}/>}
       {tab===4&&<InvestimentosTab data={data} setData={setData} currency={currency} profileId={profileId} userId={session?.user?.id}/>}
       {tab===5&&<MetasTab data={data} setData={setData} currency={currency}/>}
