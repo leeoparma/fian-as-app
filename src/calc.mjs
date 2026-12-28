@@ -1885,12 +1885,24 @@ export function resumoSuper(s){
 // Banco → Super. Os lançamentos e recorrências da conta saem das somas (a
 // contribuição do empregador não é receita sua), mas ficam em `antigos` para
 // dar para desfazer. Nada é jogado fora.
-export function converterEmSuper(perfil,bancoId,{id,nome,atualizacao}){
+// Incolink (fundo de redundancy): o saldo não rende dentro da conta, então o que
+// mudou e não foi saque é contribuição. O dividendo anual cai no BANCO: é uma
+// receita comum marcada com `superId`, e os totais saem dela (nada em dobro,
+// e apagar o lançamento corrige o total sozinho).
+export function resumoIncolink(s,transacoes){
+  const p=periodosSuper(s),soma=f=>p.reduce((a,x)=>a+f(x),0)/100;
+  const saques=soma(x=>x.descontos!=null?_ct(x.descontos):0),entrou=soma(x=>_ct(x.delta)+(x.descontos!=null?_ct(x.descontos):0));
+  const porAno={};let tot=0;
+  for(const t of transacoes||[])if(t&&t.superId===s.id&&t.tipo==="receita"&&t.data){const a=t.data.slice(0,4);porAno[a]=(porAno[a]||0)+_ct(t.valor);tot+=_ct(t.valor);}
+  return {saldo:saldoSuper(s),desde:p.length?p[0].de:null,entrou:p.length?entrou:null,saques,
+    dividendos:tot/100,porAno:Object.keys(porAno).sort().reverse().map(ano=>({ano,valor:porAno[ano]/100}))};
+}
+export function converterEmSuper(perfil,bancoId,{id,nome,atualizacao,tipo="super"}){
   const p=perfil||{},banco=(p.bancos||[]).find(b=>b.id===bancoId);
   if(!banco)return p;
   const dele=t=>t&&t.bancoId===bancoId;
   return {...p,bancos:p.bancos.filter(b=>b.id!==bancoId),transacoes:(p.transacoes||[]).filter(t=>!dele(t)),recorrencias:(p.recorrencias||[]).filter(r=>!dele(r)),
-    supers:[...(p.supers||[]),{id,nome:nome||banco.nome,atualizacoes:[atualizacao],
+    supers:[...(p.supers||[]),{id,tipo,nome:nome||banco.nome,atualizacoes:[atualizacao],
       antigos:{banco,transacoes:(p.transacoes||[]).filter(dele),recorrencias:(p.recorrencias||[]).filter(dele)}}]};
 }
 export function desfazerSuper(perfil,superId){

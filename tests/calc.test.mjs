@@ -9,7 +9,7 @@ import {
   CAT_INTERNAS,_ymdC,faturaDeCompra,vencimentoDe,faturaAbertaHoje,totalPagoFatura,calcFaturaPagamentos,
   calcRFAnual,calcValorAtualRF,calcImpostoBR,calcImpostoAU,
   aporteMedio,totalProventoAgendado,diasAte,
-  totaisTransacoes,periodosSuper,resumoSuper,saldoSuper,totalSuper,converterEmSuper,desfazerSuper,saldoBanco,parcelaValor,parcelaData,
+  totaisTransacoes,periodosSuper,resumoSuper,resumoIncolink,saldoSuper,totalSuper,converterEmSuper,desfazerSuper,saldoBanco,parcelaValor,parcelaData,
   calcSaldos,calcDividas,totaisPorPessoa,
   salarioMensal,converteMoeda,taxaMensalSim,simularJuros,
   semFotos,mesclarFotos,extraiFotosBase64,contemBase64,projetarFluxo,ocorrenciasRecorrencia,addDias,pendentesRecorrencia,separarRecorrentes,montarAgendaPush,compraAcao,vendaAcao,
@@ -2670,4 +2670,13 @@ test("super: converter tira das receitas e desfazer devolve tudo", ()=>{
   const d=desfazerSuper(c,"s"),ord=l=>[...l].sort((a,b)=>a.id<b.id?-1:1);
   for(const k of ["bancos","transacoes","recorrencias"])assert.deepEqual(ord(d[k]),ord(p[k]));
   assert.deepEqual(d.supers,[]);assert.equal(converterEmSuper(p,"nao-existe",{}),p);
+});
+
+test("incolink: o que entrou = variação + saques; dividendo soma por ano só do próprio fundo", ()=>{
+  const s=sup({data:"2026-06-30",saldo:3000},{data:"2026-10-01",saldo:3400},{data:"2026-12-28",saldo:1000,descontos:2800});
+  const r=resumoIncolink(s,[{superId:"s",tipo:"receita",data:"2025-12-10",valor:110.1},{superId:"s",tipo:"receita",data:"2026-12-10",valor:102.2},{superId:"outro",tipo:"receita",data:"2026-12-10",valor:9999},{tipo:"receita",data:"2026-12-10",valor:9999}]);
+  assert.equal(r.entrou,800);assert.equal(r.saques,2800);assert.equal(r.saldo,1000);   // 400 + (−2400+2800)
+  assert.equal(r.dividendos,212.3);assert.deepEqual(r.porAno,[{ano:"2026",valor:102.2},{ano:"2025",valor:110.1}]);
+  assert.equal(resumoIncolink(sup({data:"2026-12-28",saldo:5}),undefined).entrou,null);
+  assert.equal(converterEmSuper({bancos:[{id:"b",nome:"INCOLINK"}]},"b",{id:"s",tipo:"incolink",atualizacao:{}}).supers[0].tipo,"incolink");
 });

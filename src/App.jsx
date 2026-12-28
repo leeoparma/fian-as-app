@@ -5,7 +5,7 @@ import {
   _clampDia, _ymdC, _ddmm, faturaDeCompra, vencimentoDe, faturaAbertaHoje,
   calcRFAnual, calcValorAtualRF, calcValorAtualRFHistorico, mesclarIPCAcomPrevia, calcImpostoBR, calcImpostoAU,
   aporteMedio, totalProventoAgendado, diasAte,
-  totaisTransacoes, totalSuper, resumoSuper, converterEmSuper, desfazerSuper, saldoBanco as saldoBancoCalc, parcelaValor, parcelaData,
+  totaisTransacoes, totalSuper, resumoSuper, resumoIncolink, converterEmSuper, desfazerSuper, saldoBanco as saldoBancoCalc, parcelaValor, parcelaData,
   calcSaldos as calcSaldosPure, calcDividas as calcDividasPure, totaisPorPessoa as totaisPorPessoaPure,
   salarioMensal, converteMoeda, taxaMensalSim, simularJuros,
   semFotos, mesclarFotos, extraiFotosBase64, projetarFluxo,
@@ -1498,8 +1498,10 @@ function BancoCard({b,data,setData,currency,extratoBanco,setExtratoBanco,onEdit}
 
 // ── Super ─────────────────────────────────────────────────────────────────────
 // Contas em calc.mjs (periodosSuper/resumoSuper), com testes.
-function SuperCard({s,setData,currency}){
-  const [f,setF]=useState(null);const [hist,setHist]=useState(false);
+const contaPresa=t=>t==="super"||t==="incolink"; // em `supers`, nunca em `bancos`
+function SuperCard({s,data,setData,currency}){
+  const inc=s.tipo==="incolink",ri=inc?resumoIncolink(s,data.transacoes):null;
+  const [f,setF]=useState(null);const [dv,setDv]=useState(null);const [hist,setHist]=useState(false);
   const r=resumoSuper(s),dBR=x=>String(x||"").split("-").reverse().join("/"),cor=v=>v>=0?D.green:D.red;
   const sinal=v=>(v>=0?"+":"−")+fmtM(Math.abs(v),currency),pc=v=>(v>=0?"+":"−")+Math.abs(v).toFixed(2).replace(".",",")+"%";
   const lista=[...(s.atualizacoes||[])].sort((a,b)=>a.data.localeCompare(b.data)),ult=lista[lista.length-1];
@@ -1513,18 +1515,39 @@ function SuperCard({s,setData,currency}){
     const a={id:f.id||uid(),data:f.data,saldo:n(f.saldo),contrib:n(f.contrib),descontos:n(f.descontos),rendInformado:n(f.rendInformado)};
     troca(x=>({...x,atualizacoes:f.id?x.atualizacoes.map(y=>y.id===f.id?a:y):[...(x.atualizacoes||[]),a]}));setF(null);
   }
+  const contas=data.bancos.filter(b=>b.tipo!=="cartão");
+  function salvarDiv(){
+    const valor=n(dv.valor);
+    if(!(valor>0)||!dv.data){alert("Preencha o valor e a data.");return;}
+    if(dv.data>hojeLocal()){alert("A data não pode ser no futuro.");return;}
+    if(!dv.bancoId){alert("Escolha o banco em que o dinheiro caiu.");return;}
+    const t={id:uid(),tipo:"receita",descricao:`Dividendo ${s.nome}`,valor,categoria:"Dividendos",data:dv.data,bancoId:dv.bancoId,nfImg:null,nfManual:false,superId:s.id};
+    const ja=acharIgual(t,data.transacoes);
+    if(ja&&ja.superId===s.id){alert("Este dividendo já está lançado.");return;}
+    // já lançado à mão ou pelo extrato: liga o existente, não repete
+    if(ja&&window.confirm(`Já existe “${ja.descricao}” com este valor, data e banco. É este dividendo?\n\nOK: uso o que já existe. Cancelar: lanço outro.`))setData(d=>({...d,transacoes:d.transacoes.map(x=>x.id===ja.id?{...x,superId:s.id,categoria:"Dividendos"}:x)}));
+    else setData(d=>({...d,transacoes:[...d.transacoes,t]}));
+    setDv(null);
+  }
   const abre=a=>setF(a?{...a,saldo:String(a.saldo),contrib:a.contrib??"",descontos:a.descontos??"",rendInformado:a.rendInformado??""}:{data:hojeLocal(),saldo:"",contrib:"",descontos:"",rendInformado:""});
   const lb={fontSize:12,color:D.text3},num=(k,ph)=><input type="number" inputMode="decimal" step="0.01" value={f[k]} placeholder={ph} onChange={e=>setF(x=>({...x,[k]:e.target.value}))} style={{marginTop:4}}/>;
   const bt={border:"none",background:"none",cursor:"pointer",fontSize:14};
   // Modal FORA do Card: backdrop-filter prende position:fixed dentro dele
   return <><Card style={{border:`1px solid ${D.purple}44`}}>
     <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-start",gap:8}}>
-      <div><p style={{margin:0,fontSize:14,fontWeight:700,color:D.purple}}>🔒 {s.nome}</p><p style={{margin:"2px 0 0",fontSize:11,color:D.text3}}>Super · fora do saldo dos bancos</p></div>
+      <div><p style={{margin:0,fontSize:14,fontWeight:700,color:D.purple}}>🔒 {s.nome}</p><p style={{margin:"2px 0 0",fontSize:11,color:D.text3}}>{inc?"Redundancy":"Super"} · fora do saldo dos bancos</p></div>
       <Btn sm onClick={()=>abre(null)}>Atualizar saldo</Btn>
     </div>
     <p style={{margin:"10px 0 0",fontSize:22,fontWeight:700,color:D.text}}>{fmtM(r.saldo,currency)}</p>
     <p style={{margin:0,fontSize:11,color:D.text3}}>{ult?`saldo de ${dBR(ult.data)}`:"sem saldo informado"}</p>
-    {r.rend!=null?<div style={{marginTop:10,padding:"8px 10px",background:D.bg3,borderRadius:8}}>
+    {inc?<div style={{marginTop:10,padding:"8px 10px",background:D.bg3,borderRadius:8}}>
+      <p style={{margin:0,fontSize:12,color:D.text2}}>{ri.entrou==null?"O que entrou aparece a partir da próxima atualização.":ri.entrou>=0?<>Entrou desde {dBR(ri.desde)}: <b style={{color:D.green}}>{fmtM(ri.entrou,currency)}</b></>:<span style={{color:D.gold}}>O saldo caiu {fmtM(-ri.entrou,currency)} sem saque informado.</span>}{ri.saques>0&&` · saques ${fmtM(ri.saques,currency)}`}</p>
+      <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8,marginTop:8,paddingTop:8,borderTop:`1px solid ${D.border2}`}}>
+        <div><p style={{margin:0,fontSize:12,color:D.text2}}>Dividendos recebidos</p><p style={{margin:0,fontSize:17,fontWeight:700,color:ri.dividendos>0?D.green:D.text3}}>{fmtM(ri.dividendos,currency)}</p>
+          {ri.porAno.map(x=><p key={x.ano} style={{margin:0,fontSize:11,color:D.text3}}>{x.ano}: {fmtM(x.valor,currency)}</p>)}</div>
+        <Btn sm outline onClick={()=>setDv({valor:"",data:hojeLocal(),bancoId:contas.length===1?contas[0].id:""})}>Recebi dividendo</Btn>
+      </div>
+    </div>:r.rend!=null?<div style={{marginTop:10,padding:"8px 10px",background:D.bg3,borderRadius:8}}>
       <p style={{margin:0,fontSize:12,color:D.text2}}>Rendeu desde {dBR(r.desde)}</p>
       <p style={{margin:"2px 0 0",fontSize:17,fontWeight:700,color:cor(r.rend)}}>{sinal(r.rend)}{r.pct!=null&&<span style={{fontSize:12}}> · {pc(r.pct)}</span>}</p>
       <p style={{margin:"4px 0 0",fontSize:11,color:D.text3}}>Contribuições {fmtM(r.contrib,currency)} · imposto, taxas e seguro {fmtM(r.descontos,currency)}</p>
@@ -1535,8 +1558,8 @@ function SuperCard({s,setData,currency}){
     {hist&&<div style={{marginTop:6}}>
       {[...lista].reverse().map(a=>{const p=r.periodos.find(x=>x.id===a.id);return <div key={a.id} style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8,padding:"7px 0",borderBottom:`1px solid ${D.border}`,fontSize:12}}>
         <div style={{minWidth:0}}><p style={{margin:0,color:D.text}}>{dBR(a.data)} · {fmtM(a.saldo,currency)}</p>
-          <p style={{margin:0,fontSize:11,color:p?.rend!=null?cor(p.rend):D.text3}}>{!p?"ponto de partida":p.rend!=null?`rendeu ${sinal(p.rend)}${p.pct!=null?` (${pc(p.pct)})`:""}`:`mudou ${sinal(p.delta)}, rendimento não separado`}</p>
-          {p?.falta!=null&&<p style={{margin:0,fontSize:11,color:D.gold}}>{sinal(p.falta)} sem explicação nos valores informados</p>}</div>
+          <p style={{margin:0,fontSize:11,color:!inc&&p?.rend!=null?cor(p.rend):D.text3}}>{!p?"ponto de partida":inc?`mudou ${sinal(p.delta)}${p.descontos>0?` · saque ${fmtM(p.descontos,currency)}`:""}`:p.rend!=null?`rendeu ${sinal(p.rend)}${p.pct!=null?` (${pc(p.pct)})`:""}`:`mudou ${sinal(p.delta)}, rendimento não separado`}</p>
+          {!inc&&p?.falta!=null&&<p style={{margin:0,fontSize:11,color:D.gold}}>{sinal(p.falta)} sem explicação nos valores informados</p>}</div>
         <div style={{flexShrink:0}}><button aria-label="Editar atualização" onClick={()=>abre(a)} style={bt}>✏️</button>{lista.length>1&&<button aria-label="Apagar atualização" onClick={()=>{if(window.confirm(`Apagar o saldo de ${dBR(a.data)}?`))troca(x=>({...x,atualizacoes:x.atualizacoes.filter(y=>y.id!==a.id)}));}} style={bt}>🗑</button>}</div>
       </div>;})}
       <div style={{display:"flex",gap:14,flexWrap:"wrap",marginTop:8}}>
@@ -1548,7 +1571,7 @@ function SuperCard({s,setData,currency}){
     {f&&<Modal title={f.id?"Editar atualização":`Atualizar ${s.nome}`} onClose={()=>setF(null)}>
       <label style={lb}>Data<input type="date" value={f.data} max={hojeLocal()} onChange={e=>setF(x=>({...x,data:e.target.value}))} style={{marginTop:4}}/></label>
       <label style={lb}>Saldo no site ({currency}){num("saldo","0,00")}</label>
-      {ant?<>
+      {inc?<label style={lb}>Saques desde a última atualização (se teve){num("descontos","0,00")}</label>:ant?<>
         <p style={{margin:0,fontSize:12,color:D.text2}}>De {dBR(ant.data)} até {dBR(f.data)}. Deixe em branco o que não souber; se não teve, ponha 0.</p>
         <label style={lb}>Contribuições, valor cheio{num("contrib")}</label>
         <label style={lb}>Imposto, taxas e seguro descontados{num("descontos")}</label>
@@ -1556,6 +1579,13 @@ function SuperCard({s,setData,currency}){
         <label style={lb}>Rendimento que o site mostra (opcional){num("rendInformado","em branco, eu calculo")}</label>
       </>:<p style={{margin:0,fontSize:12,color:D.text2}}>Este é o ponto de partida, então só preciso do saldo.</p>}
       <div style={{display:"flex",gap:8,justifyContent:"flex-end"}}><Btn outline color={D.text3} onClick={()=>setF(null)}>Cancelar</Btn><Btn onClick={salvar}>Salvar</Btn></div>
+    </Modal>}
+    {dv&&<Modal title={`Dividendo ${s.nome}`} onClose={()=>setDv(null)}>
+      <label style={lb}>Valor que caiu ({currency})<input type="number" inputMode="decimal" step="0.01" value={dv.valor} onChange={e=>setDv(x=>({...x,valor:e.target.value}))} style={{marginTop:4}}/></label>
+      <label style={lb}>Data<input type="date" value={dv.data} max={hojeLocal()} onChange={e=>setDv(x=>({...x,data:e.target.value}))} style={{marginTop:4}}/></label>
+      <label style={lb}>Banco em que caiu<select value={dv.bancoId} onChange={e=>setDv(x=>({...x,bancoId:e.target.value}))} style={{marginTop:4}}><option value="">Selecione...</option>{contas.map(b=><option key={b.id} value={b.id}>{b.nome}</option>)}</select></label>
+      <p style={{margin:0,fontSize:12,color:D.text2}}>Entra como receita nesse banco, na categoria Dividendos. O saldo do {s.nome} não muda.</p>
+      <div style={{display:"flex",gap:8,justifyContent:"flex-end"}}><Btn outline color={D.text3} onClick={()=>setDv(null)}>Cancelar</Btn><Btn onClick={salvarDiv}>Lançar</Btn></div>
     </Modal>}</>;
 }
 
@@ -1566,10 +1596,10 @@ function BancosTab({data,setData,currency}){
   const [buscaExt,setBuscaExt]=useState("");
   const nVinc=form.editId?{t:data.transacoes.filter(t=>t.bancoId===form.editId).length,r:(data.recorrencias||[]).filter(r=>r.bancoId===form.editId).length}:{t:0,r:0};
   function saveBanco(){
-    if(form.tipo==="super"){
+    if(contaPresa(form.tipo)){
       const saldo=parseFloat(form.saldoSuper);if(!Number.isFinite(saldo)||saldo<0){alert("Digite o saldo que aparece no site do fundo.");return;}
-      const id=uid(),nome=(form.nome||"").trim()||"Super",atualizacao={id:uid(),data:hojeLocal(),saldo};
-      setData(d=>form.editId?converterEmSuper(d,form.editId,{id,nome,atualizacao}):{...d,supers:[...(d.supers||[]),{id,nome,atualizacoes:[atualizacao]}]});
+      const id=uid(),nome=(form.nome||"").trim()||(form.tipo==="incolink"?"Incolink":"Super"),tipo=form.tipo,atualizacao={id:uid(),data:hojeLocal(),saldo};
+      setData(d=>form.editId?converterEmSuper(d,form.editId,{id,tipo,nome,atualizacao}):{...d,supers:[...(d.supers||[]),{id,tipo,nome,atualizacoes:[atualizacao]}]});
       setExtratoBanco(null);setModal(false);setForm({});return;
     }
     const clampDia=v=>{const n=parseInt(v,10);return n>=1&&n<=31?n:null;};const b={id:form.editId||uid(),nome:form.nome||"Banco",saldoInicial:parseFloat(form.saldoInicial)||0,limite:parseFloat(form.limite)||0,tipo:form.tipo||"corrente",diaFecha:clampDia(form.diaFecha),diaVence:clampDia(form.diaVence)};setData(d=>({...d,bancos:form.editId?d.bancos.map(x=>x.id===form.editId?b:x):[...d.bancos,b]}));setModal(false);setForm({});}
@@ -1595,7 +1625,7 @@ function BancosTab({data,setData,currency}){
     <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(220px,1fr))",gap:10}}>
       {data.bancos.map(b=><BancoCard key={b.id} b={b} data={data} setData={setData} currency={currency} extratoBanco={extratoBanco} setExtratoBanco={setExtratoBanco} onEdit={b=>{setModal(true);setForm({...b,editId:b.id});}}/>)}
     </div>
-    {data.supers.map(s=><SuperCard key={s.id} s={s} setData={setData} currency={currency}/>)}
+    {data.supers.map(s=><SuperCard key={s.id} s={s} data={data} setData={setData} currency={currency}/>)}
     {extratoBanco&&bExtr&&<Card>
       <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:10}}>
         <p style={{fontSize:14,fontWeight:700,color:D.text}}>📄 Extrato — {bExtr.nome}</p>
@@ -1624,10 +1654,10 @@ function BancosTab({data,setData,currency}){
     </Card>}
     {modal&&<Modal title={form.editId?"Editar banco":"Novo banco"} onClose={()=>setModal(false)}>
       <label style={{fontSize:12,color:D.text3}}>Nome<input value={form.nome||""} onChange={e=>setForm(f=>({...f,nome:e.target.value}))} placeholder="Ex: Nubank, ANZ..." style={{marginTop:4}}/></label>
-      <label style={{fontSize:12,color:D.text3}}>Tipo<select value={form.tipo||"corrente"} onChange={e=>setForm(f=>({...f,tipo:e.target.value}))} style={{marginTop:4}}><option value="corrente">Conta Corrente</option><option value="poupança">Poupança</option><option value="investimento">Conta Investimento</option><option value="digital">Conta Digital</option><option value="cartão">Cartão de crédito</option>{currency==="A$"&&<option value="super">🔒 Super (aposentadoria)</option>}</select></label>
-      {form.tipo==="super"&&<p style={{margin:0,fontSize:12,lineHeight:1.5,color:D.text2}}>Conta no patrimônio, mas não no saldo dos bancos.{nVinc.t+nVinc.r>0?` ${nVinc.t} lançamento${nVinc.t!==1?"s":""} e ${nVinc.r} recorrência${nVinc.r!==1?"s":""} desta conta saem das receitas e despesas. Ficam guardados, e dá para desfazer.`:""}</p>}
-      {form.tipo==="super"&&<label style={{fontSize:12,color:D.text3}}>Saldo que o site mostra hoje ({currency})<input type="number" inputMode="decimal" step="0.01" value={form.saldoSuper||""} onChange={e=>setForm(f=>({...f,saldoSuper:e.target.value}))} style={{marginTop:4}}/></label>}
-      {form.tipo!=="super"&&<><label style={{fontSize:12,color:D.text3}}>Saldo inicial ({currency})<input type="number" value={form.saldoInicial||""} onChange={e=>setForm(f=>({...f,saldoInicial:e.target.value}))} style={{marginTop:4}}/></label>
+      <label style={{fontSize:12,color:D.text3}}>Tipo<select value={form.tipo||"corrente"} onChange={e=>setForm(f=>({...f,tipo:e.target.value}))} style={{marginTop:4}}><option value="corrente">Conta Corrente</option><option value="poupança">Poupança</option><option value="investimento">Conta Investimento</option><option value="digital">Conta Digital</option><option value="cartão">Cartão de crédito</option>{currency==="A$"&&<><option value="super">🔒 Super (aposentadoria)</option><option value="incolink">🔒 Incolink (redundancy)</option></>}</select></label>
+      {contaPresa(form.tipo)&&<p style={{margin:0,fontSize:12,lineHeight:1.5,color:D.text2}}>Conta no patrimônio, mas não no saldo dos bancos.{nVinc.t+nVinc.r>0?` ${nVinc.t} lançamento${nVinc.t!==1?"s":""} e ${nVinc.r} recorrência${nVinc.r!==1?"s":""} desta conta saem das receitas e despesas. Ficam guardados, e dá para desfazer.`:""}</p>}
+      {contaPresa(form.tipo)&&<label style={{fontSize:12,color:D.text3}}>Saldo que o site mostra hoje ({currency})<input type="number" inputMode="decimal" step="0.01" value={form.saldoSuper||""} onChange={e=>setForm(f=>({...f,saldoSuper:e.target.value}))} style={{marginTop:4}}/></label>}
+      {!contaPresa(form.tipo)&&<><label style={{fontSize:12,color:D.text3}}>Saldo inicial ({currency})<input type="number" value={form.saldoInicial||""} onChange={e=>setForm(f=>({...f,saldoInicial:e.target.value}))} style={{marginTop:4}}/></label>
       <label style={{fontSize:12,color:D.text3}}>Limite crédito ({currency})<input type="number" value={form.limite||""} onChange={e=>setForm(f=>({...f,limite:e.target.value}))} style={{marginTop:4}}/></label></>}
       {(form.tipo||"corrente")==="cartão"&&<div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:8}}>
         <label style={{fontSize:12,color:D.text3}}>Fecha dia<input type="number" min="1" max="31" value={form.diaFecha||""} onChange={e=>setForm(f=>({...f,diaFecha:e.target.value}))} placeholder="ex: 7" style={{marginTop:4}}/></label>
@@ -5936,6 +5966,7 @@ function AppInner(){
   function saldoBanco(b){return saldoBancoCalc(b,data.transacoes);} // testado em calc.mjs
   const totBancos=data.bancos.reduce((a,b)=>a+saldoBanco(b),0);
   const totSuper=totalSuper(data.supers); // preso até a aposentadoria: patrimônio sim, saldo disponível não
+  const rotPreso=[data.supers.some(s=>s.tipo!=="incolink")&&"Super",data.supers.some(s=>s.tipo==="incolink")&&"Incolink"].filter(Boolean).join(" e ");
   const patrimonioLiq=totBancos+totInv+totSuper;
   const tiposI=TIPOS_INV.map(t=>({t,v:soAtivos(data.investimentos).filter(i=>i.tipo===t).reduce((a,b)=>a+valorMercado(b),0)})).filter(x=>x.v>0);
   const ultimos6=Array.from({length:6},(_,i)=>{const d=new Date(ANO_ATUAL,MES_ATUAL-5+i,1),m=d.getMonth(),a=d.getFullYear();const txs=data.transacoes.filter(t=>mesDe(t.data)===mesKeyDe(a,m)&&!CAT_INTERNAS.includes(t.categoria));const tt=totaisTransacoes(txs);return{label:MESES[m],r:tt.receitas,d:tt.despesas};});
@@ -6001,7 +6032,7 @@ function AppInner(){
         <Card glow style={{border:`1px solid ${D.green}44`}}>
           <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8,flexWrap:"wrap"}}><p style={{fontSize:10,color:D.text3,textTransform:"uppercase",letterSpacing:"1px",marginBottom:6}}>Patrimônio Líquido Total</p><select value={mes} onChange={e=>setMes(+e.target.value)} style={{width:"auto",padding:"4px 8px",fontSize:11,background:"rgba(255,255,255,0.05)"}}>{MESES_OPC.map(i=><option key={i} value={i}>{rotuloMes(i,true)}</option>)}</select></div>
           <p style={{textShadow:`0 0 26px ${D.green}55`,fontSize:"clamp(34px,7vw,44px)",fontWeight:800,color:D.green,textShadow:`0 0 20px ${D.green}66`}}>{fmtM(patrimonioLiq,currency)}</p>
-          <p style={{fontSize:11,color:D.text3,marginTop:4}}>Bancos + Investimentos{totSuper>0?` + Super · sem o super: ${fmtM(totBancos+totInv,currency)}`:""}</p>
+          <p style={{fontSize:11,color:D.text3,marginTop:4}}>Bancos + Investimentos{totSuper>0?` + ${rotPreso} · sem isso: ${fmtM(totBancos+totInv,currency)}`:""}</p>
         </Card>
 
         {(()=>{const cons=patrimonioConsolidado();const simbolo={BRL:"R$",AUD:"A$",USD:"US$"}[moedaCons];return <Card style={{border:`1px solid ${D.blue}33`}}>
@@ -6030,7 +6061,7 @@ function AppInner(){
           <MetricCard label="Despesas" value={fmtM(totD,currency)} color={D.red}/>
           <MetricCard label="Saldo Bancos" value={fmtM(totBancos,currency)} color={totBancos>=0?D.green:D.red}/>
           <MetricCard label="Investimentos" value={fmtM(totInv,currency)} color={D.blue}/>
-          {data.supers.length>0&&<MetricCard label="🔒 Super" value={fmtM(totSuper,currency)} color={D.purple}/>}
+          {data.supers.length>0&&<MetricCard label={`🔒 ${rotPreso}`} value={fmtM(totSuper,currency)} color={D.purple}/>}
         </div>
         <Card><ScoreCard data={data}/></Card>
         <ProventosRadar data={data} currency={currency}/>
