@@ -23,6 +23,8 @@ filtraFii, FII_PADRAO, serieRendimentosFii, resumoRendimentosFii, serieRecortada
 } from "./calc.mjs";
 import {decodificar,parseOFX,parseCSV,parsePDF,montarLinhas,criarCategorizador,sugerirBanco,conciliar,acharIgual,aplicarImportacao,acharOutraPonta} from "./extrato.mjs";
 import {criarSync,mesclar3} from "./sync.mjs";
+import pdfUrl from "pdfjs-dist/legacy/build/pdf.min.mjs?url";
+import pdfWorkerUrl from "pdfjs-dist/legacy/build/pdf.worker.min.mjs?url";
 import {configurarNf, enfileirar, drenar, urlAssinada} from "./nfstore.mjs";
 
 // Chave pública VAPID (par gerado para este app; a privada é secret no Cloudflare)
@@ -409,8 +411,14 @@ const fmtPct=v=>v!=null?Number(v).toFixed(2)+"%":"—";
 // Aqui fica só o que depende do navegador. A biblioteca de PDF (~1,5MB) só é
 // baixada quando você escolhe um PDF; a leitura acontece no aparelho.
 async function lerPDF(buf){
-  const [pdfjs,w]=await Promise.all([import("pdfjs-dist/legacy/build/pdf.mjs"),import("pdfjs-dist/legacy/build/pdf.worker.min.mjs?url")]);
-  pdfjs.GlobalWorkerOptions.workerSrc=w.default;
+  // Importado por URL, e não como parte do app: o nome do arquivo depende só do
+  // conteúdo da biblioteca, então publicar uma versão nova NÃO o tira do ar para
+  // quem está com a página aberta. Erro real do Leo no Safari em 28/12/2026:
+  // "Importing a module script failed".
+  let pdfjs;
+  try{pdfjs=await import(/* @vite-ignore */ new URL(pdfUrl,location.href).href);}
+  catch(e){console.error("[pdf] biblioteca:",e);throw new Error("não consegui baixar o leitor de PDF. Recarregue a página e tente de novo");}
+  pdfjs.GlobalWorkerOptions.workerSrc=pdfWorkerUrl;
   const task=pdfjs.getDocument({data:new Uint8Array(buf),isEvalSupported:false});
   let desistir;const cancelou=new Promise((_,no)=>{desistir=()=>no(new Error("cancelado"));});
   task.onPassword=(cb,motivo)=>{
@@ -5700,6 +5708,20 @@ function AppInner(){
   // que já estava atrasado continua pedindo confirmação. Enquanto uma
   // recorrência tiver atrasado sem resposta, as novas dela esperam: lançar a
   // nova moveria `ultimoLanc` e a atrasada sumiria da lista sem ninguém decidir.
+  // Versão nova publicada com a página aberta: avisa (não recarrega sozinho,
+  // para não apagar um formulário pela metade). index.html tem ~1KB.
+  const [versaoNova,setVersaoNova]=useState(false);
+  useEffect(()=>{
+    const minha=document.querySelector('script[type="module"][src*="/assets/index-"]')?.getAttribute("src");
+    if(!minha)return;                              // ambiente de desenvolvimento
+    const ver=async()=>{
+      if(document.visibilityState==="hidden")return;
+      try{const r=await fetch("/?v="+Date.now(),{cache:"no-store"});if(!r.ok)return;
+        const m=(await r.text()).match(/\/assets\/index-[\w-]+\.js/);if(m&&!minha.endsWith(m[0]))setVersaoNova(true);}catch{}
+    };
+    const iv=setInterval(ver,10*60*1000);document.addEventListener("visibilitychange",ver);
+    return()=>{clearInterval(iv);document.removeEventListener("visibilitychange",ver);};
+  },[]);
   const recAuto=PROFILES.map(p=>allData[p.id]?.recAuto).find(Boolean)||null;
   const {recAutos,recLista}=separarRecorrentes(recPend,recAuto);
   const [recFeitos,setRecFeitos]=useState([]);
@@ -5860,6 +5882,8 @@ function AppInner(){
         <select value={mes} onChange={e=>setMes(+e.target.value)} style={{width:"auto",padding:"5px 10px"}}>{MESES_OPC.map(i=><option key={i} value={i}>{rotuloMes(i)}</option>)}</select>
       </div>}
 
+      {versaoNova&&<div style={{display:"flex",alignItems:"center",justifyContent:"space-between",gap:8,padding:"10px 14px",marginBottom:"1rem",borderRadius:12,border:`1px solid ${D.blue}66`,background:D.blue+"18"}}>
+        <span style={{fontSize:12,color:D.text}}>Há uma versão nova do app.</span><Btn sm color={D.blue} onClick={()=>location.reload()}>Atualizar</Btn></div>}
       {recFeitos.length>0&&<Card style={{border:`1px solid ${D.purple}55`,marginBottom:"1rem"}}>
         <p style={{margin:0,fontSize:13,fontWeight:700,color:D.text}}>🔄 Recorrentes lançados automaticamente</p>
         <div style={{maxHeight:140,overflowY:"auto",margin:"6px 0 8px"}}>{recFeitos.map(({pid,t})=><p key={pid+t.id} style={{margin:"2px 0",fontSize:12,color:D.text2}}>{t.data.split("-").reverse().join("/")} · {t.descricao||"Sem descrição"} · {fmtM(t.valor,PROFILES.find(p=>p.id===pid)?.currency)}</p>)}</div>
