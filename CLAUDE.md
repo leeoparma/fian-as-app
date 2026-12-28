@@ -383,7 +383,7 @@ Caso real (10/08/2026): a trava anti-base64 foi commitada em `89b1499` e reporta
 
 ## Visual, apelidos e recorrente variável — 28/12/2026
 
-- **Celular (≤600px):** abas em grade de 5, topo não fica fixo, campos com fonte 16px (evita zoom no iOS). Lançamento rápido nasce fechado (`quick_aberto` no localStorage); card de recorrentes fica depois da lista.
+- **Celular (≤600px):** abas em grade de 5, topo não fica fixo, campos com fonte 16px (evita zoom no iOS). Lançamento rápido nasce fechado (`quick_aberto` no localStorage); card de recorrentes fica ACIMA da lista, fechado em uma linha (depois da lista ele sumia em mês cheio).
 - **`origem`** = texto original do extrato, gravado no lançamento importado. `criarApelidos` repete o nome que o usuário deu; linhas genéricas (transfer, PIX etc.) não ensinam.
 - **Recorrente variável:** mesmo nome e valor até 35% diferente, ±5 dias. Já lançada → entra como repetida, com opção "Corrigir o lançado". Ainda não lançada → `casarRecorrencias` grava `recorrenciaId` (só frequência mensal).
 - **`SeloIA`** nos blocos de análise de investimentos gerados por IA.

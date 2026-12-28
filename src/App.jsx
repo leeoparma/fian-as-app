@@ -1665,6 +1665,7 @@ function LancamentosTab({recAuto,ligarRecAuto,allData,editarTudo,data,setData,cu
   const [newCatD,setNewCatD]=useState("");const [newCatR,setNewCatR]=useState("");
   const [modalOrc,setModalOrc]=useState(false);const [orcForm,setOrcForm]=useState({});
   const [modalRec,setModalRec]=useState(false);const [recForm,setRecForm]=useState({});
+  const [recAberto,setRecAberto]=useState(false);
   const [quickAberto,setQuickAberto]=useState(()=>lsGet("quick_aberto")==="1");
   const abrirQuick=()=>setQuickAberto(v=>{lsSet("quick_aberto",v?"0":"1");return !v;});
   const [quickValor,setQuickValor]=useState("");
@@ -1970,6 +1971,19 @@ ${paginas}
       <p style={{fontSize:11,color:D.text3,marginTop:6}}>Total: <strong style={{color:D.red}}>{fmtM(nfsComNF.reduce((a,b)=>a+b.valor,0),currency)}</strong></p></div>
     </Card>}
 
+    {data.recorrencias?.length>0&&<Card>
+      <button onClick={()=>setRecAberto(v=>!v)} aria-expanded={recAberto} style={{display:"flex",justifyContent:"space-between",alignItems:"center",width:"100%",background:"none",border:"none",cursor:"pointer",padding:0,marginBottom:recAberto?8:0,fontSize:13,fontWeight:700,color:D.text,textAlign:"left"}}><span>🔄 Recorrentes ({data.recorrencias.length})</span><span style={{fontSize:11,color:D.text3}}>{recAuto?"automático ligado · ":""}{recAberto?"▲ fechar":"▼ abrir"}</span></button>
+      {recAberto&&<>
+      <label style={{display:"flex",alignItems:"center",gap:10,padding:"8px 10px",marginBottom:8,borderRadius:8,border:`1px solid ${recAuto?D.green+"66":D.border2}`,cursor:"pointer"}}>
+        <input type="checkbox" checked={!!recAuto} onChange={e=>ligarRecAuto(e.target.checked)} style={{width:20,height:20,flexShrink:0}}/>
+        <span style={{fontSize:12,color:D.text}}>Lançar automaticamente no dia<span style={{display:"block",fontSize:11,color:D.text3}}>{recAuto?`Ligado desde ${recAuto.split("-").reverse().join("/")}, nos três países.`:"Desligado: o app só mostra a lista para você confirmar."}</span></span>
+      </label>
+      {data.recorrencias.map(r=><div key={r.id} style={{display:"flex",justifyContent:"space-between",alignItems:"center",padding:"7px 10px",background:D.bg3,borderRadius:8,fontSize:12,marginBottom:4}}>
+        <span style={{color:D.text2}}>{r.descricao} <span style={{color:D.text3,fontSize:10}}>{r.frequencia==="semanal"?`toda ${["dom","seg","ter","qua","qui","sex","sáb"][r.diaSemana!=null?r.diaSemana:1]}`:r.frequencia==="quinzenal"?`a cada 2 sem · ${["dom","seg","ter","qua","qui","sex","sáb"][r.diaSemana!=null?r.diaSemana:1]}`:`dia ${r.dia}`}</span></span>
+        <div style={{display:"flex",gap:8,alignItems:"center"}}><span style={{fontWeight:700,color:r.tipo==="receita"?D.green:D.red}}>{r.tipo==="receita"?"+":"-"}{fmtM(r.valor,currency)}</span><button onClick={()=>{setRecForm({editId:r.id,tipo:r.tipo,descricao:r.descricao,valor:String(r.valor),categoria:r.categoria,frequencia:r.frequencia||"mensal",dia:r.dia,diaSemana:r.diaSemana,inicio:r.inicio||"",bancoId:r.bancoId});setModalRec(true);}} style={{border:"none",background:"none",cursor:"pointer",color:D.text3,fontSize:12}}>✏️</button><button onClick={()=>setData(d=>({...d,recorrencias:(d.recorrencias||[]).filter(x=>x.id!==r.id)}))} style={{border:"none",background:"none",cursor:"pointer",color:D.red,fontSize:12}}>🗑</button></div>
+      </div>)}
+      </>}
+    </Card>}
     {data.bancos.length===0&&<div style={{background:D.red+"22",border:`1px solid ${D.red}44`,borderRadius:10,padding:"10px 14px",fontSize:12,color:D.red}}>⚠️ Cadastre um banco primeiro.</div>}
     <Card style={{padding:"0.7rem 1rem"}}>
       <div style={{display:"flex",gap:8,flexWrap:"wrap",alignItems:"center"}}>
@@ -2024,17 +2038,6 @@ ${paginas}
         </div>
       </Modal>;
     })()}
-    {data.recorrencias?.length>0&&<Card>
-      <p style={{fontSize:13,fontWeight:700,color:D.text,marginBottom:8}}>🔄 Recorrentes</p>
-      <label style={{display:"flex",alignItems:"center",gap:10,padding:"8px 10px",marginBottom:8,borderRadius:8,border:`1px solid ${recAuto?D.green+"66":D.border2}`,cursor:"pointer"}}>
-        <input type="checkbox" checked={!!recAuto} onChange={e=>ligarRecAuto(e.target.checked)} style={{width:20,height:20,flexShrink:0}}/>
-        <span style={{fontSize:12,color:D.text}}>Lançar automaticamente no dia<span style={{display:"block",fontSize:11,color:D.text3}}>{recAuto?`Ligado desde ${recAuto.split("-").reverse().join("/")}, nos três países.`:"Desligado: o app só mostra a lista para você confirmar."}</span></span>
-      </label>
-      {data.recorrencias.map(r=><div key={r.id} style={{display:"flex",justifyContent:"space-between",alignItems:"center",padding:"7px 10px",background:D.bg3,borderRadius:8,fontSize:12,marginBottom:4}}>
-        <span style={{color:D.text2}}>{r.descricao} <span style={{color:D.text3,fontSize:10}}>{r.frequencia==="semanal"?`toda ${["dom","seg","ter","qua","qui","sex","sáb"][r.diaSemana!=null?r.diaSemana:1]}`:r.frequencia==="quinzenal"?`a cada 2 sem · ${["dom","seg","ter","qua","qui","sex","sáb"][r.diaSemana!=null?r.diaSemana:1]}`:`dia ${r.dia}`}</span></span>
-        <div style={{display:"flex",gap:8,alignItems:"center"}}><span style={{fontWeight:700,color:r.tipo==="receita"?D.green:D.red}}>{r.tipo==="receita"?"+":"-"}{fmtM(r.valor,currency)}</span><button onClick={()=>{setRecForm({editId:r.id,tipo:r.tipo,descricao:r.descricao,valor:String(r.valor),categoria:r.categoria,frequencia:r.frequencia||"mensal",dia:r.dia,diaSemana:r.diaSemana,inicio:r.inicio||"",bancoId:r.bancoId});setModalRec(true);}} style={{border:"none",background:"none",cursor:"pointer",color:D.text3,fontSize:12}}>✏️</button><button onClick={()=>setData(d=>({...d,recorrencias:(d.recorrencias||[]).filter(x=>x.id!==r.id)}))} style={{border:"none",background:"none",cursor:"pointer",color:D.red,fontSize:12}}>🗑</button></div>
-      </div>)}
-    </Card>}
 
     {modal==="tx"&&<Modal title={form.editId?"Editar":"Novo lançamento completo"} onClose={()=>setModal(null)}>
       <label style={{fontSize:12,color:D.text3}}>Tipo<select value={form.tipo||"despesa"} onChange={e=>setForm(f=>({...f,tipo:e.target.value}))} style={{marginTop:4}}><option value="despesa">Despesa</option><option value="receita">Receita</option></select></label>
