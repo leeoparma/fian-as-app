@@ -2,7 +2,7 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import {parseOFX,parseCSV,parsePDF,montarLinhas,limparEstabelecimento,lerValor,lerData,decodificar,conciliar,criarCategorizador,sugerirBanco,acharIgual} from "../src/extrato.mjs";
+import {parseOFX,parseCSV,parsePDF,montarLinhas,limparEstabelecimento,lerValor,lerData,decodificar,conciliar,criarCategorizador,sugerirBanco,acharIgual,aplicarImportacao} from "../src/extrato.mjs";
 const FX=JSON.parse(fs.readFileSync(new URL("./fixtures/extratos.json",import.meta.url)));
 const pdf=(n,ordem="dmy")=>parsePDF(FX[n].map(p=>montarLinhas(p.map(([s,x,y,w,h])=>({s,x,y,w,h})))),{ordem,hoje:new Date(2026,11,28)});
 const curto=r=>r.txs.map(t=>[t.data,(t.tipo==="receita"?1:-1)*t.valor,t.descricao]);
@@ -80,4 +80,43 @@ test("categoria: o seu histórico vence a regra; pagamento de despesa não vira 
 test("banco: só sugere quando um único nome bate", ()=>{
   const b=[{id:1,nome:"C6 Bank"},{id:2,nome:"Nubank"}];
   assert.equal(sugerirBanco("Extrato C6 conta",b),1);assert.equal(sugerirBanco("nada",b),"");assert.equal(sugerirBanco("C6 e Nubank",b),"");assert.equal(sugerirBanco("nada",[b[0]]),1);
+});
+
+// ── Transferências na importação ─────────────────────────────────────────────
+const mundo=(tx=[],br=[])=>({au:{bancos:[{id:"b1",nome:"CBA"},{id:"b2",nome:"NAB"},{id:"cc",nome:"Visa",tipo:"cartão"}],transacoes:tx},br:{bancos:[{id:"c6",nome:"C6"}],transacoes:br,investimentos:[1]}});
+const imp=(all,itens,b="b1")=>{let n=0;return aplicarImportacao(all,"au",b,itens,{uid:()=>"n"+(++n),rotulos:{au:"Austrália",br:"Brasil"}});};
+const saldo=(all,p,b)=>Math.round(all[p].transacoes.filter(t=>t.bancoId===b).reduce((a,t)=>a+(t.tipo==="receita"?1:-1)*t.valor,0)*100)/100;
+test("transferência entre bancos: cria as duas pontas, fora de gasto e receita", ()=>{
+  const r=imp(mundo(),[c("2026-12-10",200,{mov:{alvo:"b:b2"}})]);
+  assert.equal(saldo(r.all,"au","b1"),-200);assert.equal(saldo(r.all,"au","b2"),200);
+  assert.ok(r.all.au.transacoes.every(t=>t.categoria==="Transferência"&&t.transfId));
+});
+test("transferência: extrato da outra conta importado DEPOIS é reconhecido como repetido", ()=>{
+  const r=imp(mundo(),[c("2026-12-10",200,{mov:{alvo:"b:b2"}})]);
+  assert.equal(conciliar([{data:"2026-12-11",valor:200,tipo:"receita",descricao:"X"}],r.all.au.transacoes,"b2")[0].nivel,"provavel");
+});
+test("transferência: outra ponta importada ANTES é ligada, não duplicada", ()=>{
+  const r=imp(mundo([e("z","2026-12-11",200,{tipo:"receita",bancoId:"b2",categoria:"Outros"})]),[c("2026-12-10",200,{mov:{alvo:"b:b2"}})]);
+  assert.equal(r.ligadas,1);assert.equal(saldo(r.all,"au","b2"),200);assert.equal(r.all.au.transacoes.find(t=>t.id==="z").categoria,"Transferência");
+});
+test("transferência: dois envios iguais ligam em duas pontas diferentes", ()=>{
+  const r=imp(mundo([e("z","2026-12-10",50,{tipo:"receita",bancoId:"b2"})]),[c("2026-12-10",50,{mov:{alvo:"b:b2"}}),c("2026-12-10",50,{mov:{alvo:"b:b2"}})]);
+  assert.deepEqual([r.ligadas,r.pontas],[1,1]);assert.equal(saldo(r.all,"au","b2"),100);
+});
+test("para conta do tipo cartão vira Pagamento de fatura nas duas pontas", ()=>{
+  const r=imp(mundo(),[c("2026-12-10",300,{mov:{alvo:"b:cc"}})]);assert.ok(r.all.au.transacoes.every(t=>t.categoria==="Pagamento de fatura"));
+});
+test("outro país: moedas diferentes, taxa sai de dentro do total debitado", ()=>{
+  const r=imp(mundo(),[c("2026-12-10",1005.5,{mov:{alvo:"p:br",banco:"c6",valor:"3580,00".replace(",","."),taxa:"5.50"}})]);
+  assert.equal(saldo(r.all,"au","b1"),-1005.5);assert.equal(saldo(r.all,"br","c6"),3580);
+  assert.deepEqual(r.all.au.transacoes.map(t=>[t.valor,t.categoria]),[[1000,"Transferência"],[5.5,"Câmbio"]]);assert.deepEqual(r.all.br.investimentos,[1]);
+  // reimportar: a linha única de 1005,50 casa com envio + taxa
+  assert.equal(conciliar([c("2026-12-10",1005.5)],r.all.au.transacoes,"b1")[0].nivel,"certa");
+});
+test("outro país sem o valor recebido: lança só esta ponta, não inventa", ()=>{
+  const m=mundo(),r=imp(m,[c("2026-12-10",1000,{mov:{alvo:"p:br",banco:"c6"}})]);
+  assert.equal(r.all.au.transacoes.length,1);assert.equal(r.all.br,m.br);
+});
+test("recebido de outro país: a ponta de lá é saída", ()=>{
+  const r=imp(mundo(),[c("2026-12-10",500,{tipo:"receita",mov:{alvo:"p:br",banco:"c6",valor:"1800"}})]);assert.equal(saldo(r.all,"br","c6"),-1800);
 });

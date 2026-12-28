@@ -398,12 +398,17 @@ const diaN=s=>{const [a,m,d]=String(s||"").split("-").map(Number);return Date.UT
 const parecido=(a,b)=>{const A=new Set(nomeKey(a).split(" ").filter(w=>w.length>2)),B=nomeKey(b).split(" ");return B.some(w=>A.has(w));};
 export function conciliar(candidatas,existentes,bancoId,{janela=3}={}){
   const ex=(existentes||[]).filter(t=>t&&t.data);
+  // Remessa com taxa vira 2 lançamentos aqui (envio + taxa), mas é UMA linha no
+  // extrato: a soma do grupo também conta como lançamento existente.
+  const grupos=new Map();
+  for(const t of ex)if(t.transfId){const k=[t.transfId,t.tipo,t.bancoId,t.data].join("|");grupos.set(k,[...(grupos.get(k)||[]),t]);}
+  for(const g of grupos.values())if(g.length>1)ex.push({...g[0],valor:g.reduce((a,t)=>a+t.valor,0),partes:g});
   const usado=new Set(),res=(candidatas||[]).map(c=>{const {nivel,match,dup,...r}=c;return {...r,nivel:null,match:null,dup:false};});
   const conta=t=>!bancoId||!t.bancoId||t.bancoId===bancoId;
   const mesmo=(c,t)=>t.tipo===c.tipo&&cent(t.valor)===cent(c.valor);
-  const marca=(c,t,nivel)=>{usado.add(t);c.nivel=nivel;c.dup=nivel==="certa";c.match={id:t.id,descricao:t.descricao,data:t.data,valor:t.valor,bancoId:t.bancoId||null,recorrente:!!t.recorrenciaId};};
+  const marca=(c,t,nivel)=>{usado.add(t);(t.partes||[]).forEach(x=>usado.add(x));c.nivel=nivel;c.dup=nivel==="certa";c.match={id:t.id,descricao:t.descricao,data:t.data,valor:t.valor,bancoId:t.bancoId||null,recorrente:!!t.recorrenciaId};};
   const passo=(nivel,ok)=>{for(const c of res){if(c.nivel)continue;
-    const op=ex.filter(t=>!usado.has(t)&&mesmo(c,t)&&ok(c,t));if(!op.length)continue;
+    const op=ex.filter(t=>!usado.has(t)&&!(t.partes||[]).some(x=>usado.has(x))&&mesmo(c,t)&&ok(c,t));if(!op.length)continue;
     const dist=t=>Math.abs(diaN(t.data)-diaN(c.data))-(parecido(c.descricao,t.descricao)?0.5:0);
     marca(c,op.reduce((m,t)=>dist(t)<dist(m)?t:m),nivel);}};
   passo("certa",(c,t)=>c.fitid&&t.fitid===c.fitid&&t.bancoId===bancoId);
@@ -414,3 +419,45 @@ export function conciliar(candidatas,existentes,bancoId,{janela=3}={}){
 }
 // Para o lançamento manual: já existe um igual?
 export const acharIgual=(t,existentes)=>(existentes||[]).find(x=>x&&x.id!==t.id&&x.data===t.data&&x.tipo===t.tipo&&cent(x.valor)===cent(t.valor)&&(!x.bancoId||!t.bancoId||x.bancoId===t.bancoId))||null;
+
+// ── Transferências na importação ─────────────────────────────────────────────
+// item.mov = null (gasto/receita comum)
+//          | {alvo:"b:<bancoId>"}                          outra conta, mesmo país
+//          | {alvo:"p:<perfil>",banco,valor,taxa}          outro país
+// A outra ponta pode JÁ existir (extrato da outra conta importado antes, ou
+// lançada à mão). Nesse caso ela é LIGADA e recategorizada, nunca repetida.
+export function acharOutraPonta(transacoes,{tipo,valor,data,bancoId},{janela=3,usados}={}){
+  const op=(transacoes||[]).filter(t=>t&&t.data&&!t.transfId&&t.bancoId===bancoId&&t.tipo!==tipo&&cent(t.valor)===cent(valor)
+    &&!(usados&&usados.has(t.id))&&Math.abs(diaN(t.data)-diaN(data))<=janela);
+  return op.length?op.reduce((m,t)=>Math.abs(diaN(t.data)-diaN(data))<Math.abs(diaN(m.data)-diaN(data))?t:m):null;
+}
+// Pura: devolve {all, novos, pontas, ligadas, meses}. `rotulos` = {perfil:nome}
+export function aplicarImportacao(all,pid,bancoId,itens,{uid,rotulos={}}){
+  const txs={},de=p=>txs[p]||(txs[p]=[...((all[p]||{}).transacoes||[])]);
+  const banco=(p,id)=>((all[p]||{}).bancos||[]).find(b=>b.id===id);
+  const cartao=(p,id)=>banco(p,id)?.tipo==="cartão",usados=new Set();
+  let pontas=0,ligadas=0;const meses={};
+  const nova=(p,t)=>{de(p).push({nfImg:null,nfManual:false,...t,id:uid()});};
+  for(const i of itens){
+    meses[i.data.slice(0,7)]=(meses[i.data.slice(0,7)]||0)+1;
+    const sai=i.tipo==="despesa",seta=sai?"→":"←",volta=sai?"←":"→",fit=i.fitid?{fitid:i.fitid}:{};
+    if(!i.mov){nova(pid,{tipo:i.tipo,descricao:String(i.descricao||"").trim()||"Sem descrição",valor:i.valor,categoria:i.categoria,data:i.data,bancoId,...fit});continue;}
+    const transfId=uid(),mesmo=i.mov.alvo.startsWith("b:"),alvo=i.mov.alvo.slice(2);
+    const p2=mesmo?pid:alvo,b2=mesmo?alvo:(i.mov.banco||null);
+    const v2=mesmo?i.valor:(+i.mov.valor||0);
+    // fatura: mesmo par de lançamentos que o "Pagar fatura" do app cria
+    const cat=mesmo&&(cartao(pid,bancoId)||cartao(pid,b2))?"Pagamento de fatura":"Transferência";
+    const taxa=!mesmo&&sai&&+i.mov.taxa>0&&+i.mov.taxa<i.valor?+i.mov.taxa:0;
+    const nome2=mesmo?banco(pid,b2)?.nome||"outra conta":rotulos[p2]||p2,nome1=mesmo?banco(pid,bancoId)?.nome||"outra conta":rotulos[pid]||pid;
+    // o extrato traz o total debitado: envio + taxa somam exatamente ele
+    nova(pid,{tipo:i.tipo,descricao:`Transf. ${seta} ${nome2}`,valor:(cent(i.valor)-cent(taxa))/100,categoria:cat,data:i.data,bancoId,transfId,...fit});
+    if(taxa)nova(pid,{tipo:"despesa",descricao:`Taxa de remessa → ${nome2}`,valor:taxa,categoria:"Câmbio",data:i.data,bancoId,transfId});
+    if(!(v2>0))continue;                           // valor do outro lado não informado: não inventa
+    const ja=b2&&acharOutraPonta(de(p2),{tipo:i.tipo,valor:v2,data:i.data,bancoId:b2},{janela:mesmo?3:7,usados});
+    if(ja){usados.add(ja.id);ligadas++;txs[p2]=de(p2).map(t=>t.id===ja.id?{...t,categoria:cat,transfId}:t);}
+    else{pontas++;nova(p2,{tipo:sai?"receita":"despesa",descricao:`Transf. ${volta} ${nome1}`,valor:v2,categoria:cat,data:i.data,bancoId:b2,transfId});}
+  }
+  const out={...all};
+  for(const p of Object.keys(txs))out[p]={...(all[p]||{}),transacoes:txs[p]};
+  return {all:out,novos:itens.length,pontas,ligadas,meses};
+}

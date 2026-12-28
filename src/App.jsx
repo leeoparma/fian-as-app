@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback, Component } from "react";
+import { useState, useEffect, useMemo, useRef, useCallback, Component } from "react";
 // Matemática pura extraída para src/calc.mjs — testada por tests/calc.test.mjs (GitHub Actions)
 import {
   CAT_INTERNAS, INDICES_RATE,
@@ -21,7 +21,7 @@ calcValorLiquidoRF,
 grahamDefensivo, numeroGraham, precoTetoBazin, checklistBuyAndHold, CHECKLIST_PADRAO, cagrLucro,
 filtraFii, FII_PADRAO, serieRendimentosFii, resumoRendimentosFii, serieRecortada, coberturaFfoFii,
 } from "./calc.mjs";
-import {decodificar,parseOFX,parseCSV,parsePDF,montarLinhas,criarCategorizador,sugerirBanco,conciliar,acharIgual} from "./extrato.mjs";
+import {decodificar,parseOFX,parseCSV,parsePDF,montarLinhas,criarCategorizador,sugerirBanco,conciliar,acharIgual,aplicarImportacao,acharOutraPonta} from "./extrato.mjs";
 import {criarSync,mesclar3} from "./sync.mjs";
 import {configurarNf, enfileirar, drenar, urlAssinada} from "./nfstore.mjs";
 
@@ -1556,15 +1556,27 @@ function BancosTab({data,setData,currency}){
 }
 
 // ── Revisão da importação de extrato ──────────────────────────────────────────
-function RevisarImport({itens,setItens,info,banco,bancos,catD,catR,currency,onBanco,onInverter,onClose,onConfirmar}){
+function RevisarImport({allData,profileId,itens,setItens,info,banco,bancos,catD,catR,currency,onBanco,onInverter,onClose,onConfirmar}){
   const dBR=s=>String(s||"").split("-").reverse().join("/");
   const muda=(i,x)=>setItens(arr=>arr.map((it,k)=>k===i?{...it,...x}:it));
   const lista=itens.map((it,i)=>({it,i}));
   const rep=lista.filter(x=>x.it.nivel==="certa"||x.it.nivel==="provavel"),novos=lista.filter(x=>!rep.includes(x));
   const inc=itens.filter(x=>x.incluir),soma=t=>inc.filter(x=>x.tipo===t).reduce((a,x)=>a+x.valor,0);
-  const semCat=novos.filter(x=>x.it.incluir&&!x.it.autoCat).length,duvida=novos.filter(x=>x.it.incluir&&x.it.sinalIncerto).length;
+  const semCat=novos.filter(x=>x.it.incluir&&!x.it.autoCat&&!x.it.mov).length,duvida=novos.filter(x=>x.it.incluir&&x.it.sinalIncerto).length;
   const c=info.conf,cartao=bancos.find(b=>b.id===banco)?.tipo==="cartão";
   const trocado=cartao&&itens.filter(x=>x.tipo==="receita").length>itens.length/2;
+  const outros=bancos.filter(b=>b.id!==banco),paises=PROFILES.filter(p=>p.id!==profileId);
+  const txsPerfil=allData[profileId]?.transacoes||[];
+  // Mesmo valor, sentido oposto, em outra conta sua: quase sempre é transferência
+  const sugestao=it=>{if(it.mov||!banco)return null;for(const b of outros){const t=acharOutraPonta(txsPerfil,{...it,bancoId:b.id});if(t)return {b,t};}return null;};
+  const escolher=(i,it,v)=>{
+    if(!/^[bp]:/.test(v)){muda(i,{categoria:v,autoCat:true,mov:null});return;}
+    const bs=v.startsWith("p:")?(allData[v.slice(2)]?.bancos||[]):[];
+    muda(i,{mov:{alvo:v,...(v.startsWith("p:")?{banco:bs.length===1?bs[0].id:"",valor:"",taxa:""}:{})}});
+  };
+  const mudaMov=(i,it,x)=>muda(i,{mov:{...it.mov,...x}});
+  // Valor do outro lado informado sem dizer a conta: o saldo de lá não mudaria
+  const faltaConta=itens.some(it=>it.incluir&&it.mov?.alvo.startsWith("p:")&&+it.mov.valor>0&&!it.mov.banco&&(allData[it.mov.alvo.slice(2)]?.bancos||[]).length>0);
   const Valor=({it,i})=><button title="Tocar troca entre entrada e saída" onClick={()=>onInverter(new Set([i]))} style={{border:it.sinalIncerto?`1px dashed ${D.gold}`:"1px solid transparent",background:"none",cursor:"pointer",borderRadius:6,padding:"4px 6px",fontSize:13,fontWeight:700,color:it.tipo==="receita"?D.green:D.red,flexShrink:0}}>{it.tipo==="receita"?"+":"−"}{fmtM(it.valor,currency)}</button>;
   const aviso=(cor,txt)=><p style={{fontSize:12,color:cor,margin:0,lineHeight:1.5}}>{txt}</p>;
   return <Modal title="📥 Revisar importação" onClose={onClose} wide>
@@ -1601,10 +1613,24 @@ function RevisarImport({itens,setItens,info,banco,bancos,catD,catR,currency,onBa
         </div>
         <div style={{display:"flex",alignItems:"center",gap:8,margin:"5px 0 0 26px"}}>
           <span style={{fontSize:11,color:D.text3,flexShrink:0}}>{dBR(it.data)}</span>
-          <select value={it.categoria} aria-label="Categoria" onChange={e=>muda(i,{categoria:e.target.value,autoCat:true})} style={{flex:1,minWidth:0,padding:"4px 6px",fontSize:12,border:`1px solid ${it.autoCat?D.border:D.gold}`}}>
-            {[...(it.tipo==="receita"?catR:catD)].sort((a,b)=>a.localeCompare(b,"pt-BR")).map(k=><option key={k} value={k}>{k}</option>)}
+          <select value={it.mov?it.mov.alvo:it.categoria} aria-label="Categoria ou transferência" onChange={e=>escolher(i,it,e.target.value)} style={{flex:1,minWidth:0,padding:"4px 6px",fontSize:12,border:`1px solid ${it.mov?D.blue:it.autoCat?D.border:D.gold}`}}>
+            <optgroup label="Categoria">{[...(it.tipo==="receita"?catR:catD)].sort((a,b)=>a.localeCompare(b,"pt-BR")).map(k=><option key={k} value={k}>{k}</option>)}</optgroup>
+            {outros.length>0&&<optgroup label="Transferência entre suas contas">{outros.map(b=><option key={b.id} value={"b:"+b.id}>{it.tipo==="despesa"?(b.tipo==="cartão"?"↔ Paguei a fatura: ":"↔ Foi para: "):"↔ Veio de: "}{b.nome}</option>)}</optgroup>}
+            <optgroup label="Transferência entre países">{paises.map(p=><option key={p.id} value={"p:"+p.id}>{it.tipo==="despesa"?"💱 Enviei para: ":"💱 Recebi de: "}{p.label}</option>)}</optgroup>
           </select>
         </div>
+        {it.mov?.alvo.startsWith("p:")&&(()=>{const p=PROFILES.find(x=>x.id===it.mov.alvo.slice(2)),bs=allData[p.id]?.bancos||[],sai=it.tipo==="despesa",cp={fontSize:11,color:D.text3,minWidth:0};
+          return <div style={{margin:"6px 0 0 26px"}}>
+            <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:8}}>
+              <label style={cp}>{sai?"Chegou":"Saiu"} ({p.currency})<input type="number" inputMode="decimal" step="0.01" value={it.mov.valor} onChange={e=>mudaMov(i,it,{valor:e.target.value})} style={{marginTop:2,padding:"5px 8px"}}/></label>
+              <label style={cp}>Conta em {p.label}<select value={it.mov.banco} onChange={e=>mudaMov(i,it,{banco:e.target.value})} style={{marginTop:2,padding:"5px 8px",border:`1px solid ${+it.mov.valor>0&&!it.mov.banco&&bs.length?D.gold:D.border2}`}}><option value="">{bs.length?"— escolha —":"nenhuma cadastrada"}</option>{bs.map(b=><option key={b.id} value={b.id}>{b.nome}</option>)}</select></label>
+              {sai&&<label style={cp}>Taxa incluída ({currency})<input type="number" inputMode="decimal" step="0.01" value={it.mov.taxa} placeholder="opcional" onChange={e=>mudaMov(i,it,{taxa:e.target.value})} style={{marginTop:2,padding:"5px 8px"}}/></label>}
+            </div>
+            {!(+it.mov.valor>0)&&<p style={{margin:"4px 0 0",fontSize:11,color:D.gold}}>Sem o valor em {p.currency}, só esta conta é lançada; {p.label} não muda.</p>}
+            {+it.mov.taxa>=it.valor&&<p style={{margin:"4px 0 0",fontSize:11,color:D.gold}}>A taxa precisa ser menor que o valor; do jeito que está, será ignorada.</p>}
+          </div>;})()}
+        {it.mov?.alvo.startsWith("b:")&&(()=>{const b=bancos.find(x=>x.id===it.mov.alvo.slice(2)),t=acharOutraPonta(txsPerfil,{...it,bancoId:b?.id});return <p style={{margin:"4px 0 0 26px",fontSize:11,color:D.blue}}>{t?`Vou ligar com “${t.descricao}” de ${dBR(t.data)}, que já está em ${b?.nome}.`:`Lanço também a ${it.tipo==="despesa"?"entrada":"saída"} em ${b?.nome}.`}</p>;})()}
+        {it.incluir&&(()=>{const s=sugestao(it);return s&&<button onClick={()=>escolher(i,it,"b:"+s.b.id)} style={{margin:"5px 0 0 26px",padding:"4px 8px",borderRadius:6,border:`1px solid ${D.blue}66`,background:"none",color:D.blue,cursor:"pointer",fontSize:11,textAlign:"left"}}>↔ Parece transferência: {s.b.nome} tem o mesmo valor em {dBR(s.t.data)}. Tocar para marcar</button>;})()}
         {it.descricaoOrig.toLowerCase()!==it.descricao.toLowerCase()&&<p style={{margin:"4px 0 0 26px",fontSize:10,color:D.text3,overflowWrap:"anywhere"}}>No extrato: {it.descricaoOrig}</p>}
         {it.nivel==="outra"&&<p style={{margin:"4px 0 0 26px",fontSize:11,color:D.gold}}>⚠️ Igual a “{it.match.descricao}” em {bancos.find(b=>b.id===it.match.bancoId)?.nome||"outra conta"}. A conta escolhida acima está certa?</p>}
       </div>)}
@@ -1615,14 +1641,14 @@ function RevisarImport({itens,setItens,info,banco,bancos,catD,catR,currency,onBa
     </div>
     <div style={{display:"flex",gap:8,justifyContent:"flex-end"}}>
       <Btn outline color={D.text3} onClick={onClose}>Cancelar</Btn>
-      <Btn color={D.green} disabled={!banco||!inc.length} onClick={onConfirmar}>{banco?`Importar ${inc.length}`:"Escolha a conta"}</Btn>
+      <Btn color={D.green} disabled={!banco||!inc.length||faltaConta} onClick={onConfirmar}>{!banco?"Escolha a conta":faltaConta?"Escolha a conta do outro país":`Importar ${inc.length}`}</Btn>
     </div>
   </Modal>;
 }
 
 // ── Lançamentos Tab ───────────────────────────────────────────────────────────
 const ordCat=a=>[...a].sort((x,y)=>x.localeCompare(y,"pt-BR"));
-function LancamentosTab({data,setData,currency,mes,setMes,profileId}){
+function LancamentosTab({allData,editarTudo,data,setData,currency,mes,setMes,profileId}){
   const [modal,setModal]=useState(null);const [form,setForm]=useState({});
   const [showNF,setShowNF]=useState(false);const [showExtratoNF,setShowExtratoNF]=useState(false);
   const [newCatD,setNewCatD]=useState("");const [newCatR,setNewCatR]=useState("");
@@ -1788,16 +1814,21 @@ ${paginas}
     }),impBanco,arr));
   }
   function confirmarImport(){
-    const novos=impItens.filter(i=>i.incluir).map(i=>({id:uid(),tipo:i.tipo,descricao:i.descricao.trim()||"Sem descrição",valor:i.valor,categoria:i.categoria,data:i.data,bancoId:impBanco,nfImg:null,nfManual:false,...(i.fitid?{fitid:i.fitid}:{})}));
-    if(!novos.length||!impBanco)return;
-    setData(d=>({...d,transacoes:[...d.transacoes,...novos]}));
+    const itens=impItens.filter(i=>i.incluir);
+    if(!itens.length||!impBanco)return;
+    const op={uid,rotulos:Object.fromEntries(PROFILES.map(p=>[p.id,p.label]))};
+    const r=aplicarImportacao(allData,profileId,impBanco,itens,op); // só para o resumo
+    // Recalcula sobre o estado ATUAL: a nuvem pode ter trazido algo nesse meio-tempo
+    editarTudo(all=>aplicarImportacao(all,profileId,impBanco,itens,op).all);
     setImpItens(null);setImpInfo(null);
     // Vai para o mês mais recente importado: sem isto, extrato de outro mês
     // entrava certo e parecia ter sumido.
-    const porMes={};novos.forEach(n=>{porMes[mesDe(n.data)]=(porMes[mesDe(n.data)]||0)+1;});
-    const chaves=Object.keys(porMes).sort(),[a,m]=chaves[chaves.length-1].split("-").map(Number),idx=(a-ANO_ATUAL)*12+m-1;
+    const chaves=Object.keys(r.meses).sort(),[a,m]=chaves[chaves.length-1].split("-").map(Number),idx=(a-ANO_ATUAL)*12+m-1;
     if(MESES_OPC.includes(idx))setMes(idx);
-    alert(`✅ ${novos.length} lançamento${novos.length!==1?"s":""} importado${novos.length!==1?"s":""}.\n\n${chaves.map(k=>`${k.split("-").reverse().join("/")}: ${porMes[k]}`).join("\n")}`);
+    alert([`✅ ${r.novos} lançamento${r.novos!==1?"s":""} importado${r.novos!==1?"s":""}.`,
+      chaves.map(k=>`${k.split("-").reverse().join("/")}: ${r.meses[k]}`).join("\n"),
+      r.pontas?`↔ ${r.pontas} transferência${r.pontas!==1?"s":""} lançada${r.pontas!==1?"s":""} também na outra conta.`:"",
+      r.ligadas?`↔ ${r.ligadas} ligada${r.ligadas!==1?"s":""} a lançamento que já existia na outra conta.`:""].filter(Boolean).join("\n\n"));
   }
   function saveOrc(){
     const cat=orcForm.categoria||catD[0];
@@ -1840,7 +1871,7 @@ ${paginas}
     {showNF&&<NFModal currency={currency} onClose={()=>setShowNF(false)} onSave={dados=>{setForm(f=>({...f,...dados,tipo:"despesa"}));setShowNF(false);setModal("tx");}}/>}
 
     {impItens&&<RevisarImport itens={impItens} setItens={setImpItens} info={impInfo||{}} banco={impBanco} bancos={data.bancos} catD={catD} catR={catR} currency={currency}
-      onBanco={v=>{setImpBanco(v);setImpItens(arr=>marcarImport(arr,v));}} onInverter={inverterTipo}
+      allData={allData} profileId={profileId} onBanco={v=>{setImpBanco(v);setImpItens(arr=>marcarImport(arr.map(x=>x.mov?.alvo==="b:"+v?{...x,mov:null}:x),v));}} onInverter={inverterTipo}
       onClose={()=>{setImpItens(null);setImpInfo(null);}} onConfirmar={confirmarImport}/>}
 
     <Card style={{border:`1px solid ${D.gold}44`}}>
@@ -5222,7 +5253,7 @@ function AppInner(){
   // (recorrência, foto mensal) esperam por isto: rodando antes, elas editavam
   // o cache velho e ele era empurrado por cima do que outro aparelho salvou.
   const [carregado,setCarregado]=useState(0);
-  const [recAviso,setRecAviso]=useState(null); // recorrentes recém-lançados: [{pid,id,...}]
+  const [recDepois,setRecDepois]=useState(false);const [recFora,setRecFora]=useState(()=>new Set()); // recorrentes a confirmar: adiado / desmarcados
   const [diaHoje,setDiaHoje]=useState(hojeLocal);
   const [estadoSync,setEstadoSync]=useState("");
   const agendarSave=(ms=1200)=>{
@@ -5640,40 +5671,42 @@ function AppInner(){
   }
   useEffect(()=>{if(session?.user?.id)lsSet(kActiveProfile(session.user.id),profileId);setTab(0);},[profileId,session?.user?.id]);
 
-  // Recorrentes: lança tudo que venceu desde o último, nos TRÊS perfis (antes só
-  // o perfil aberto, e só a ocorrência do período atual). Espera a nuvem
-  // responder, e roda de novo ao virar o dia ou ao criar/editar uma recorrência.
-  useEffect(()=>{
-    if(!session||!carregado||!loadOk.current)return;
-    const novos=[],marcas={};
+  // Recorrentes vencidos: só PROPÕE. Nada entra nos dados sem o toque do Leo
+  // (pedido dele, 28/12/2026: lançamento automático atropela correção manual).
+  // Recalcula a cada mudança: o que ele lançar à mão some da lista sozinho.
+  const recPend=useMemo(()=>{
+    if(!session||!carregado)return [];
+    const out=[];
     for(const {id:pid} of PROFILES){
       const p=allData[pid];if(!Array.isArray(p?.recorrencias))continue;
-      let txs=p.transacoes||[];
+      let txs=Array.isArray(p.transacoes)?p.transacoes:[];
       for(const rec of p.recorrencias){
         if(!rec?.id)continue;
-        const minhas=txs.filter(t=>t&&t.recorrenciaId===rec.id&&t.data).map(t=>t.data);
         for(const data of pendentesRecorrencia(rec,txs,diaHoje)){
           // id previsível: se dois aparelhos lançarem a mesma, a junção vê uma só
           const t={id:`rec_${rec.id}_${data}`,tipo:rec.tipo,descricao:rec.descricao,valor:rec.valor,categoria:rec.categoria,data,bancoId:rec.bancoId||null,recorrenciaId:rec.id};
-          novos.push({pid,...t});minhas.push(data);txs=[...txs,t];
+          out.push({pid,t});txs=[...txs,t];
         }
-        const ult=[rec.ultimoLanc,...minhas].filter(d=>d&&d<=diaHoje).sort().pop()||null;
-        if(ult&&ult!==rec.ultimoLanc)(marcas[pid]=marcas[pid]||{})[rec.id]=ult;
       }
     }
-    if(!novos.length&&!Object.keys(marcas).length)return;
+    return out;
+  },[session,carregado,diaHoje,...PROFILES.flatMap(p=>[allData[p.id]?.recorrencias,allData[p.id]?.transacoes])]);
+  // Lança os marcados e dá os desmarcados por resolvidos (não voltam a aparecer)
+  function resolverRecorrentes(lancar){
+    const meus=recPend.filter(x=>lancar&&!recFora.has(x.t.id));
     editarTudo(all=>{
       const out={...all};
-      for(const {id:pid} of PROFILES){
-        const p=out[pid],meus=novos.filter(n=>n.pid===pid);if(!p||(!meus.length&&!marcas[pid]))continue;
-        const tem=new Set((p.transacoes||[]).map(t=>t.id));
-        out[pid]={...p,transacoes:[...(p.transacoes||[]),...meus.filter(n=>!tem.has(n.id)).map(({pid:_,...t})=>t)],
-          recorrencias:p.recorrencias.map(r=>marcas[pid]?.[r.id]?{...r,ultimoLanc:marcas[pid][r.id]}:r)};
+      for(const pid of new Set(recPend.map(x=>x.pid))){
+        const p=out[pid];if(!p)continue;
+        const tem=new Set((p.transacoes||[]).map(t=>t.id)),ult={};
+        for(const x of recPend)if(x.pid===pid&&(!ult[x.t.recorrenciaId]||x.t.data>ult[x.t.recorrenciaId]))ult[x.t.recorrenciaId]=x.t.data;
+        out[pid]={...p,transacoes:[...(p.transacoes||[]),...meus.filter(x=>x.pid===pid&&!tem.has(x.t.id)).map(x=>x.t)],
+          recorrencias:(p.recorrencias||[]).map(r=>ult[r.id]?{...r,ultimoLanc:ult[r.id]}:r)};
       }
       return out;
     });
-    if(novos.length)setRecAviso(a=>[...(a||[]),...novos]);
-  },[session,carregado,diaHoje,...PROFILES.map(p=>allData[p.id]?.recorrencias)]);
+    setRecFora(new Set());
+  }
 
   const snapDone=useRef(false);
   useEffect(()=>{
@@ -5804,14 +5837,18 @@ function AppInner(){
         <select value={mes} onChange={e=>setMes(+e.target.value)} style={{width:"auto",padding:"5px 10px"}}>{MESES_OPC.map(i=><option key={i} value={i}>{rotuloMes(i)}</option>)}</select>
       </div>}
 
-      {recAviso&&<Card style={{border:`1px solid ${D.purple}55`,marginBottom:"1rem"}}>
-        <div style={{display:"flex",justifyContent:"space-between",gap:8}}>
-          <p style={{margin:0,fontSize:13,fontWeight:700,color:D.text}}>🔄 {recAviso.length===1?"1 recorrente lançado":`${recAviso.length} recorrentes lançados`} agora</p>
-          <button aria-label="Fechar aviso" onClick={()=>setRecAviso(null)} style={{border:"none",background:"none",cursor:"pointer",color:D.text3,fontSize:16}}>✕</button>
+      {recPend.length>0&&!recDepois&&(()=>{const n=recPend.filter(x=>!recFora.has(x.t.id)).length;return <Card style={{border:`1px solid ${D.purple}55`,marginBottom:"1rem"}}>
+        <p style={{margin:0,fontSize:13,fontWeight:700,color:D.text}}>🔄 {recPend.length===1?"1 recorrente venceu":`${recPend.length} recorrentes venceram`} e não {recPend.length===1?"foi lançado":"foram lançados"}</p>
+        <p style={{margin:"2px 0 6px",fontSize:11,color:D.text3}}>Nada é lançado sem você confirmar.</p>
+        <div style={{maxHeight:180,overflowY:"auto",marginBottom:8}}>{recPend.map(({pid,t})=>{const pf=PROFILES.find(p=>p.id===pid);return <label key={pid+t.id} style={{display:"flex",alignItems:"center",gap:8,padding:"4px 0",fontSize:12,color:D.text2,cursor:"pointer"}}>
+          <input type="checkbox" checked={!recFora.has(t.id)} onChange={()=>setRecFora(f=>{const x=new Set(f);x.has(t.id)?x.delete(t.id):x.add(t.id);return x;})} style={{width:18,height:18,flexShrink:0}}/>
+          <span style={{flex:1,minWidth:0}}>{t.data.split("-").reverse().join("/")} · {t.descricao||"Sem descrição"}</span><span style={{color:t.tipo==="receita"?D.green:D.red,fontWeight:600}}>{fmtM(t.valor,pf?.currency)}</span></label>;})}</div>
+        <div style={{display:"flex",gap:8,flexWrap:"wrap"}}>
+          <Btn sm disabled={!n} color={D.green} onClick={()=>resolverRecorrentes(true)}>Lançar {n}</Btn>
+          <Btn sm outline color={D.text2} onClick={()=>setRecDepois(true)}>Agora não</Btn>
+          <Btn sm outline color={D.red} onClick={()=>{if(window.confirm("Nenhum destes será lançado, e eles não aparecem mais aqui. Confirmar?"))resolverRecorrentes(false);}}>Não lançar nenhum</Btn>
         </div>
-        <div style={{maxHeight:150,overflowY:"auto",margin:"6px 0"}}>{recAviso.map(t=><p key={t.pid+t.id} style={{margin:"2px 0",fontSize:12,color:D.text2}}>{t.data.split("-").reverse().join("/")} · {t.descricao||"Sem descrição"} · {fmtM(t.valor,PROFILES.find(p=>p.id===t.pid)?.currency)}</p>)}</div>
-        <Btn sm outline color={D.text2} onClick={()=>{const ids=new Set(recAviso.map(t=>t.id));editarTudo(all=>{const o={...all};for(const pid of new Set(recAviso.map(t=>t.pid)))o[pid]={...o[pid],transacoes:o[pid].transacoes.filter(t=>!ids.has(t.id))};return o;});setRecAviso(null);}}>Desfazer</Btn>
-      </Card>}
+      </Card>;})()}
       {tab===0&&<div style={{display:"flex",flexDirection:"column",gap:"1rem"}}>
         <Card glow style={{border:`1px solid ${D.green}44`}}>
           <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8,flexWrap:"wrap"}}><p style={{fontSize:10,color:D.text3,textTransform:"uppercase",letterSpacing:"1px",marginBottom:6}}>Patrimônio Líquido Total</p><select value={mes} onChange={e=>setMes(+e.target.value)} style={{width:"auto",padding:"4px 8px",fontSize:11,background:"rgba(255,255,255,0.05)"}}>{MESES_OPC.map(i=><option key={i} value={i}>{rotuloMes(i,true)}</option>)}</select></div>
@@ -5973,7 +6010,7 @@ function AppInner(){
       </div>}
 
       {tab===1&&<BancosTab data={data} setData={setData} currency={currency}/>}
-      {tab===2&&<LancamentosTab setMes={setMes} data={data} setData={setData} currency={currency} mes={mes} profileId={profileId}/>}
+      {tab===2&&<LancamentosTab allData={allData} editarTudo={editarTudo} setMes={setMes} data={data} setData={setData} currency={currency} mes={mes} profileId={profileId}/>}
       {tab===3&&<CartaoTab data={data} setData={setData} currency={currency} mes={mes}/>}
       {tab===4&&<InvestimentosTab data={data} setData={setData} currency={currency} profileId={profileId} userId={session?.user?.id}/>}
       {tab===5&&<MetasTab data={data} setData={setData} currency={currency}/>}
