@@ -5,7 +5,7 @@ import {
   _clampDia, _ymdC, _ddmm, faturaDeCompra, vencimentoDe, faturaAbertaHoje,
   calcRFAnual, calcValorAtualRF, calcValorAtualRFHistorico, mesclarIPCAcomPrevia, calcImpostoBR, calcImpostoAU,
   aporteMedio, totalProventoAgendado, diasAte,
-  totaisTransacoes, totalSuper, resumoSuper, resumoIncolink, converterEmSuper, desfazerSuper, saldoBanco as saldoBancoCalc, parcelaValor, parcelaData,
+  totaisTransacoes, totalSuper, resumoSuper, resumoIncolink, resumoDividendos, converterEmSuper, desfazerSuper, saldoBanco as saldoBancoCalc, parcelaValor, parcelaData,
   calcSaldos as calcSaldosPure, calcDividas as calcDividasPure, totaisPorPessoa as totaisPorPessoaPure,
   salarioMensal, converteMoeda, taxaMensalSim, simularJuros,
   semFotos, mesclarFotos, extraiFotosBase64, projetarFluxo,
@@ -1500,7 +1500,7 @@ function BancoCard({b,data,setData,currency,extratoBanco,setExtratoBanco,onEdit}
 // Contas em calc.mjs (periodosSuper/resumoSuper), com testes.
 const contaPresa=t=>t==="super"||t==="incolink"; // em `supers`, nunca em `bancos`
 function SuperCard({s,data,setData,currency}){
-  const inc=s.tipo==="incolink",ri=inc?resumoIncolink(s,data.transacoes):null;
+  const inc=s.tipo==="incolink",ri=inc?resumoIncolink(s,data.transacoes):null,rd=resumoDividendos(s,data.transacoes);
   const [f,setF]=useState(null);const [dv,setDv]=useState(null);const [hist,setHist]=useState(false);
   const r=resumoSuper(s),dBR=x=>String(x||"").split("-").reverse().join("/"),cor=v=>v>=0?D.green:D.red;
   const sinal=v=>(v>=0?"+":"−")+fmtM(Math.abs(v),currency),pc=v=>(v>=0?"+":"−")+Math.abs(v).toFixed(2).replace(".",",")+"%";
@@ -1516,10 +1516,16 @@ function SuperCard({s,data,setData,currency}){
     troca(x=>({...x,atualizacoes:f.id?x.atualizacoes.map(y=>y.id===f.id?a:y):[...(x.atualizacoes||[]),a]}));setF(null);
   }
   const contas=data.bancos.filter(b=>b.tipo!=="cartão");
+  const sobre=x=>x.sobre==="informado"?"sobre o saldo médio informado":x.sobre==="media"?`sobre a média de ${x.n} saldos do ano`:`sobre o saldo de ${dBR(x.em)}`;
   function salvarDiv(){
     const valor=n(dv.valor);
-    if(!(valor>0)||!dv.data){alert("Preencha o valor e a data.");return;}
+    if(!valor||(inc&&valor<0)||!dv.data){alert("Preencha o valor e a data.");return;}
     if(dv.data>hojeLocal()){alert("A data não pode ser no futuro.");return;}
+    if(!inc){ // fica dentro do super: só registro, nenhum banco e nenhum saldo mudam
+      const ja=(s.creditos||[]).find(c=>c.data===dv.data&&c.valor===valor),c={id:ja?ja.id:uid(),data:dv.data,valor,...(n(dv.base)>0?{baseDiv:n(dv.base)}:{})};
+      if(ja&&!c.baseDiv){alert("Este dividendo já está registrado.");return;}
+      troca(x=>({...x,creditos:ja?x.creditos.map(y=>y.id===ja.id?c:y):[...(x.creditos||[]),c]}));setDv(null);return;
+    }
     if(!dv.bancoId){alert("Escolha o banco em que o dinheiro caiu.");return;}
     const t={id:uid(),tipo:"receita",descricao:`Dividendo ${s.nome}`,valor,categoria:"Dividendos",data:dv.data,bancoId:dv.bancoId,nfImg:null,nfManual:false,superId:s.id,...(n(dv.base)>0?{baseDiv:n(dv.base)}:{})};
     const ja=acharIgual(t,data.transacoes);
@@ -1532,7 +1538,7 @@ function SuperCard({s,data,setData,currency}){
     else setData(d=>({...d,transacoes:[...d.transacoes,t]}));
     setDv(null);
   }
-  const abre=a=>setF(a?{...a,saldo:String(a.saldo),contrib:a.contrib??"",descontos:a.descontos??"",rendInformado:a.rendInformado??""}:{data:hojeLocal(),saldo:"",contrib:"",descontos:"",rendInformado:""});
+  const abre=a=>setF(a?{...a,saldo:String(a.saldo),contrib:a.contrib??"",descontos:a.descontos??"",rendInformado:a.rendInformado??"",mais:a.contrib!=null||a.descontos!=null||a.rendInformado!=null}:{data:hojeLocal(),saldo:"",contrib:"",descontos:"",rendInformado:""});
   const lb={fontSize:12,color:D.text3},num=(k,ph)=><input type="number" inputMode="decimal" step="0.01" value={f[k]} placeholder={ph} onChange={e=>setF(x=>({...x,[k]:e.target.value}))} style={{marginTop:4}}/>;
   const bt={border:"none",background:"none",cursor:"pointer",fontSize:14};
   // Modal FORA do Card: backdrop-filter prende position:fixed dentro dele
@@ -1545,27 +1551,32 @@ function SuperCard({s,data,setData,currency}){
     <p style={{margin:0,fontSize:11,color:D.text3}}>{ult?`saldo de ${dBR(ult.data)}`:"sem saldo informado"}</p>
     {inc?<div style={{marginTop:10,padding:"8px 10px",background:D.bg3,borderRadius:8}}>
       <p style={{margin:0,fontSize:12,color:D.text2}}>{ri.entrou==null?"O que entrou aparece a partir da próxima atualização.":ri.entrou>=0?<>Entrou desde {dBR(ri.desde)}: <b style={{color:D.green}}>{fmtM(ri.entrou,currency)}</b></>:<span style={{color:D.gold}}>O saldo caiu {fmtM(-ri.entrou,currency)} sem saque informado.</span>}{ri.saques>0&&` · saques ${fmtM(ri.saques,currency)}`}</p>
-      <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8,marginTop:8,paddingTop:8,borderTop:`1px solid ${D.border2}`}}>
-        <div><p style={{margin:0,fontSize:12,color:D.text2}}>Dividendos recebidos</p><p style={{margin:0,fontSize:17,fontWeight:700,color:ri.dividendos>0?D.green:D.text3}}>{fmtM(ri.dividendos,currency)}</p>
-          {ri.lista.map(x=><p key={x.id} style={{margin:"3px 0 0",fontSize:11,color:D.text3}}>{dBR(x.data)}: {fmtM(x.valor,currency)}{x.pct!=null&&<> · <b style={{color:D.green}}>{pc(x.pct)}</b> {x.em?`do saldo de ${dBR(x.em)}`:"do saldo médio"}</>}</p>)}
-          {ri.porAno.length>0&&ri.lista.length>ri.porAno.length&&ri.porAno.map(x=><p key={x.ano} style={{margin:"3px 0 0",fontSize:11,color:D.text3}}>Total {x.ano}: {fmtM(x.valor,currency)}</p>)}</div>
-        <Btn sm outline onClick={()=>setDv({valor:"",base:"",data:hojeLocal(),bancoId:contas.length===1?contas[0].id:""})}>Recebi dividendo</Btn>
-      </div>
-    </div>:r.rend!=null?<div style={{marginTop:10,padding:"8px 10px",background:D.bg3,borderRadius:8}}>
+    </div>:r.rend!=null&&<div style={{marginTop:10,padding:"8px 10px",background:D.bg3,borderRadius:8}}>
       <p style={{margin:0,fontSize:12,color:D.text2}}>Rendeu desde {dBR(r.desde)}, já com dividendos</p>
       <p style={{margin:"2px 0 0",fontSize:17,fontWeight:700,color:cor(r.rend)}}>{sinal(r.rend)}{r.pct!=null&&<span style={{fontSize:12}}> · {pc(r.pct)}</span>}</p>
       {(r.contrib!=null||r.descontos!=null)&&<p style={{margin:"4px 0 0",fontSize:11,color:D.text3}}>{[r.contrib!=null&&`Contribuições ${fmtM(r.contrib,currency)}`,r.descontos!=null&&`imposto, taxas e seguro ${fmtM(r.descontos,currency)}`].filter(Boolean).join(" · ")}</p>}
       {r.semDescontos&&<p style={{margin:"4px 0 0",fontSize:11,color:D.gold}}>Falta informar descontos em alguma atualização, então o rendimento real é maior que este.</p>}
       {r.semRend>0&&<p style={{margin:"4px 0 0",fontSize:11,color:D.gold}}>{r.semRend} {r.semRend!==1?"atualizações":"atualização"} sem contribuição nem rendimento informado: fora desta conta.</p>}
-    </div>:<p style={{margin:"10px 0 0",fontSize:12,color:D.text2}}>{r.periodos.length?"Edite a atualização no histórico e informe as contribuições ou o rendimento que o site mostra.":"O rendimento aparece a partir da próxima atualização."}</p>}
+    </div>}
+    <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8,marginTop:8,padding:"8px 10px",background:D.bg3,borderRadius:8}}>
+      <div style={{minWidth:0}}><p style={{margin:0,fontSize:12,color:D.text2}}>Dividendos</p>
+        {rd.porAno.length===0&&<p style={{margin:0,fontSize:11,color:D.text3}}>{inc?"Caem no seu banco.":"Ficam dentro da conta. Aqui é só registro."}</p>}
+        {rd.porAno.map(x=><p key={x.ano} style={{margin:"3px 0 0",fontSize:14,fontWeight:700,color:D.text}}>{x.ano}: <span style={{color:cor(x.valor)}}>{sinal(x.valor)}{x.pct!=null&&` · ${pc(x.pct)}`}</span>{x.pct!=null&&<span style={{display:"block",fontSize:11,fontWeight:400,color:D.text3}}>{x.unico?sobre(x.unico):`${x.n} dividendos somados`}</span>}</p>)}</div>
+      <Btn sm outline style={{flexShrink:0}} onClick={()=>setDv({valor:"",base:"",data:hojeLocal(),bancoId:contas.length===1?contas[0].id:""})}>{inc?"Recebi dividendo":"Registrar dividendo"}</Btn>
+    </div>
     <button onClick={()=>setHist(v=>!v)} aria-expanded={hist} style={{...bt,fontSize:12,color:D.text3,padding:"8px 0 0"}}>{hist?"▲ fechar histórico":`▼ histórico (${lista.length})`}</button>
     {hist&&<div style={{marginTop:6}}>
       {[...lista].reverse().map(a=>{const p=r.periodos.find(x=>x.id===a.id);return <div key={a.id} style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8,padding:"7px 0",borderBottom:`1px solid ${D.border}`,fontSize:12}}>
         <div style={{minWidth:0}}><p style={{margin:0,color:D.text}}>{dBR(a.data)} · {fmtM(a.saldo,currency)}</p>
-          <p style={{margin:0,fontSize:11,color:!inc&&p?.rend!=null?cor(p.rend):D.text3}}>{!p?"ponto de partida":inc?`mudou ${sinal(p.delta)}${p.descontos>0?` · saque ${fmtM(p.descontos,currency)}`:""}`:p.rend!=null?`rendeu ${sinal(p.rend)}${p.pct!=null?` (${pc(p.pct)})`:""}`:`mudou ${sinal(p.delta)}, rendimento não separado`}</p>
+          <p style={{margin:0,fontSize:11,color:!inc&&p?.rend!=null?cor(p.rend):D.text3}}>{!p?"ponto de partida":inc?`mudou ${sinal(p.delta)}${p.descontos>0?` · saque ${fmtM(p.descontos,currency)}`:""}`:p.rend!=null?`rendeu ${sinal(p.rend)}${p.pct!=null?` (${pc(p.pct)})`:""}`:`mudou ${sinal(p.delta)}, contribuições e ganhos juntos`}</p>
           {!inc&&p?.falta!=null&&<p style={{margin:0,fontSize:11,color:D.gold}}>{sinal(p.falta)} sem explicação nos valores informados</p>}</div>
         <div style={{flexShrink:0}}><button aria-label="Editar atualização" onClick={()=>abre(a)} style={bt}>✏️</button>{lista.length>1&&<button aria-label="Apagar atualização" onClick={()=>{if(window.confirm(`Apagar o saldo de ${dBR(a.data)}?`))troca(x=>({...x,atualizacoes:x.atualizacoes.filter(y=>y.id!==a.id)}));}} style={bt}>🗑</button>}</div>
       </div>;})}
+      {rd.lista.length>0&&<p style={{margin:"10px 0 0",fontSize:11,fontWeight:700,color:D.text2}}>DIVIDENDOS</p>}
+      {rd.lista.map(x=><div key={x.id} style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8,padding:"7px 0",borderBottom:`1px solid ${D.border}`,fontSize:12}}>
+        <div style={{minWidth:0}}><p style={{margin:0,color:D.text}}>{dBR(x.data)} · {sinal(x.valor)}</p>{x.pct!=null&&<p style={{margin:0,fontSize:11,color:D.text3}}>{pc(x.pct)} {sobre(x)}</p>}</div>
+        {!inc&&<button aria-label="Apagar dividendo" onClick={()=>{if(window.confirm(`Apagar o dividendo de ${dBR(x.data)}?`))troca(y=>({...y,creditos:(y.creditos||[]).filter(c=>c.id!==x.id)}));}} style={{...bt,flexShrink:0}}>🗑</button>}
+      </div>)}
       <div style={{display:"flex",gap:14,flexWrap:"wrap",marginTop:8}}>
         {s.antigos&&<button onClick={()=>{if(window.confirm(`Voltar ${s.nome} para conta de banco? Os ${s.antigos.transacoes.length} lançamentos antigos voltam, e o histórico de saldos deste card é apagado.`))setData(d=>desfazerSuper(d,s.id));}} style={{...bt,fontSize:12,color:D.text3,textDecoration:"underline"}}>Desfazer: voltar para banco</button>}
         <button onClick={()=>{if(window.confirm(`Apagar ${s.nome} e todo o histórico? Não dá para desfazer.`))setData(d=>({...d,supers:(d.supers||[]).filter(x=>x.id!==s.id)}));}} style={{...bt,fontSize:12,color:D.red,textDecoration:"underline"}}>Apagar</button>
@@ -1576,21 +1587,22 @@ function SuperCard({s,data,setData,currency}){
       <label style={lb}>Data<input type="date" value={f.data} max={hojeLocal()} onChange={e=>setF(x=>({...x,data:e.target.value}))} style={{marginTop:4}}/></label>
       <label style={lb}>Saldo no site ({currency}){num("saldo","0,00")}</label>
       {inc?<label style={lb}>Saques desde a última atualização (se teve){num("descontos","0,00")}</label>:ant?<>
-        <p style={{margin:0,fontSize:12,color:D.text2}}>De {dBR(ant.data)} até {dBR(f.data)}. Deixe em branco o que não souber; se não teve, ponha 0.</p>
+        <button onClick={()=>setF(x=>({...x,mais:!x.mais}))} aria-expanded={!!f.mais} style={{...bt,fontSize:12,color:D.text3,textAlign:"left",padding:0}}>{f.mais?"▲ fechar detalhes":"▼ detalhes (opcional): contribuições e descontos"}</button>
+        {f.mais&&<><p style={{margin:0,fontSize:12,color:D.text2}}>De {dBR(ant.data)} até {dBR(f.data)}. Deixe em branco o que não souber; se não teve, ponha 0.</p>
         <label style={lb}>Contribuições, valor cheio{num("contrib")}</label>
         <label style={lb}>Imposto, taxas e seguro descontados{num("descontos")}</label>
         {n(f.contrib)>0&&n(f.descontos)==null&&<button onClick={()=>setF(x=>({...x,descontos:(n(x.contrib)*0.15).toFixed(2)}))} style={{...bt,fontSize:12,color:D.blue,textAlign:"left",padding:0}}>Usar só o imposto de 15%: {fmtM(n(f.contrib)*0.15,currency)}. Vale para o que o patrão paga; some taxas e seguro.</button>}
-        <label style={lb}>Rendimento ou dividendos que o site mostra (opcional){num("rendInformado","em branco, eu calculo")}</label>
+        {n(f.rendInformado)!=null&&<label style={lb}>Rendimento informado{num("rendInformado","em branco, eu calculo")}</label>}</>}
       </>:<p style={{margin:0,fontSize:12,color:D.text2}}>Este é o ponto de partida, então só preciso do saldo.</p>}
       <div style={{display:"flex",gap:8,justifyContent:"flex-end"}}><Btn outline color={D.text3} onClick={()=>setF(null)}>Cancelar</Btn><Btn onClick={salvar}>Salvar</Btn></div>
     </Modal>}
     {dv&&<Modal title={`Dividendo ${s.nome}`} onClose={()=>setDv(null)}>
-      <label style={lb}>Valor que caiu ({currency})<input type="number" inputMode="decimal" step="0.01" value={dv.valor} onChange={e=>setDv(x=>({...x,valor:e.target.value}))} style={{marginTop:4}}/></label>
+      <label style={lb}>{inc?"Valor que caiu":"Valor do dividendo"} ({currency})<input type="number" inputMode="decimal" step="0.01" value={dv.valor} onChange={e=>setDv(x=>({...x,valor:e.target.value}))} style={{marginTop:4}}/></label>
       <label style={lb}>Data<input type="date" value={dv.data} max={hojeLocal()} onChange={e=>setDv(x=>({...x,data:e.target.value}))} style={{marginTop:4}}/></label>
-      <label style={lb}>Banco em que caiu<select value={dv.bancoId} onChange={e=>setDv(x=>({...x,bancoId:e.target.value}))} style={{marginTop:4}}><option value="">Selecione...</option>{contas.map(b=><option key={b.id} value={b.id}>{b.nome}</option>)}</select></label>
-      <label style={lb}>Saldo médio que o fundo usou (opcional)<input type="number" inputMode="decimal" step="0.01" value={dv.base} placeholder="em branco, uso o saldo registrado" onChange={e=>setDv(x=>({...x,base:e.target.value}))} style={{marginTop:4}}/></label>
-      <p style={{margin:0,fontSize:12,color:D.text2}}>Entra como receita nesse banco, na categoria Dividendos. O saldo do {s.nome} não muda.</p>
-      <div style={{display:"flex",gap:8,justifyContent:"flex-end"}}><Btn outline color={D.text3} onClick={()=>setDv(null)}>Cancelar</Btn><Btn onClick={salvarDiv}>Lançar</Btn></div>
+      {inc&&<label style={lb}>Banco em que caiu<select value={dv.bancoId} onChange={e=>setDv(x=>({...x,bancoId:e.target.value}))} style={{marginTop:4}}><option value="">Selecione...</option>{contas.map(b=><option key={b.id} value={b.id}>{b.nome}</option>)}</select></label>}
+      <label style={lb}>Saldo médio que o fundo usou (opcional)<input type="number" inputMode="decimal" step="0.01" value={dv.base} placeholder="em branco, uso os saldos daqui" onChange={e=>setDv(x=>({...x,base:e.target.value}))} style={{marginTop:4}}/></label>
+      <p style={{margin:0,fontSize:12,color:D.text2}}>{inc?`Entra como receita nesse banco, na categoria Dividendos. O saldo do ${s.nome} não muda.`:`Só fica registrado aqui. Não entra em nenhum banco, nem em receitas, e não soma no saldo do ${s.nome}, que já vem com ele no site.`}</p>
+      <div style={{display:"flex",gap:8,justifyContent:"flex-end"}}><Btn outline color={D.text3} onClick={()=>setDv(null)}>Cancelar</Btn><Btn onClick={salvarDiv}>{inc?"Lançar":"Registrar"}</Btn></div>
     </Modal>}</>;
 }
 

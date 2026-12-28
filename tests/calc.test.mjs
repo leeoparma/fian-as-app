@@ -9,7 +9,7 @@ import {
   CAT_INTERNAS,_ymdC,faturaDeCompra,vencimentoDe,faturaAbertaHoje,totalPagoFatura,calcFaturaPagamentos,
   calcRFAnual,calcValorAtualRF,calcImpostoBR,calcImpostoAU,
   aporteMedio,totalProventoAgendado,diasAte,
-  totaisTransacoes,periodosSuper,resumoSuper,resumoIncolink,pctDividendo,saldoSuper,totalSuper,converterEmSuper,desfazerSuper,saldoBanco,parcelaValor,parcelaData,
+  totaisTransacoes,periodosSuper,resumoSuper,resumoIncolink,resumoDividendos,pctDividendo,saldoSuper,totalSuper,converterEmSuper,desfazerSuper,saldoBanco,parcelaValor,parcelaData,
   calcSaldos,calcDividas,totaisPorPessoa,
   salarioMensal,converteMoeda,taxaMensalSim,simularJuros,
   semFotos,mesclarFotos,extraiFotosBase64,contemBase64,projetarFluxo,ocorrenciasRecorrencia,addDias,pendentesRecorrencia,separarRecorrentes,montarAgendaPush,compraAcao,vendaAcao,
@@ -2673,20 +2673,29 @@ test("super: converter tira das receitas e desfazer devolve tudo", ()=>{
 });
 
 test("incolink: o que entrou = variação + saques; dividendo soma por ano só do próprio fundo", ()=>{
-  const s=sup({data:"2026-06-30",saldo:3000},{data:"2026-10-01",saldo:3400},{data:"2026-12-28",saldo:1000,descontos:2800});
+  const s={...sup({data:"2026-06-30",saldo:3000},{data:"2026-10-01",saldo:3400},{data:"2026-12-28",saldo:1000,descontos:2800}),tipo:"incolink"};
   const r=resumoIncolink(s,[{superId:"s",tipo:"receita",data:"2025-12-10",valor:110.1},{superId:"s",tipo:"receita",data:"2026-12-10",valor:102.2},{superId:"outro",tipo:"receita",data:"2026-12-10",valor:9999},{tipo:"receita",data:"2026-12-10",valor:9999}]);
   assert.equal(r.entrou,800);assert.equal(r.saques,2800);assert.equal(r.saldo,1000);   // 400 + (−2400+2800)
-  assert.equal(r.dividendos,212.3);assert.deepEqual(r.porAno,[{ano:"2026",valor:102.2},{ano:"2025",valor:110.1}]);
+  assert.equal(r.dividendos,212.3);assert.deepEqual(r.porAno.map(x=>[x.ano,x.valor]),[["2026",102.2],["2025",110.1]]);
   assert.equal(resumoIncolink(sup({data:"2026-12-28",saldo:5}),undefined).entrou,null);
   assert.equal(converterEmSuper({bancos:[{id:"b",nome:"INCOLINK"}]},"b",{id:"s",tipo:"incolink",atualizacao:{}}).supers[0].tipo,"incolink");
 });
 
-test("dividendo: % usa o saldo médio informado; senão, o saldo registrado, com a data", ()=>{
+test("dividendo: % usa saldo informado, senão média do ano, senão o saldo mais perto", ()=>{
   const s=sup({data:"2026-06-30",saldo:2000},{data:"2026-12-28",saldo:2500});
-  assert.deepEqual(pctDividendo(s,{valor:98,data:"2026-11-26",baseDiv:1960}),{pct:5,base:1960,em:null});
-  assert.deepEqual(pctDividendo(s,{valor:100,data:"2026-11-26"}),{pct:5,base:2000,em:"2026-06-30"});
-  assert.equal(pctDividendo(s,{valor:100,data:"2025-11-26"}).em,"2026-06-30");   // só há saldo depois: usa e diz a data
-  assert.equal(pctDividendo(sup({data:"2026-06-30",saldo:0}),{valor:100,data:"2026-11-26"}),null);
+  const p=(s,x)=>{const r=pctDividendo(s,x);return r&&[+r.pct.toFixed(4),r.base,r.sobre,r.em??r.n??null];};
+  assert.deepEqual(p(s,{valor:98,data:"2026-11-26",baseDiv:1960}),[5,1960,"informado",null]);
+  assert.deepEqual(p(s,{valor:100,data:"2026-11-26"}),[5,2000,"saldo","2026-06-30"]);
+  assert.deepEqual(p(s,{valor:90,data:"2026-12-28"}),[4,2250,"media",2]);          // (2000+2500)/2
+  assert.deepEqual(p(s,{valor:90,data:"2027-06-30"}),[3.6,2500,"saldo","2026-12-28"]); // 30/06/2026 já tem 1 ano: fora
+  assert.deepEqual(p(s,{valor:100,data:"2025-11-26"}),[5,2000,"saldo","2026-06-30"]); // só há saldo depois: usa e diz a data
+  assert.equal(p(sup({data:"2026-06-30",saldo:0}),{valor:100,data:"2026-11-26"}),null);
+});
+test("super: dividendo é só registro, soma por ano e não mexe no saldo", ()=>{
+  const s={...sup({data:"2025-06-30",saldo:4000},{data:"2026-06-30",saldo:5000}),creditos:[{id:"a",data:"2025-06-30",valor:200},{id:"b",data:"2026-06-30",valor:300,baseDiv:5000},{id:"c",data:"2026-12-01",valor:50,baseDiv:5000}]};
+  const r=resumoDividendos(s,[{superId:"s",tipo:"receita",data:"2026-01-01",valor:9999}]);
+  assert.equal(r.total,550);assert.deepEqual(r.porAno.map(x=>[x.ano,x.valor,+x.pct.toFixed(4),x.n]),[["2026",350,7,2],["2025",200,5,1]]);
+  assert.equal(saldoSuper(s),5000);assert.equal(resumoSuper(s).rend,null);
 });
 test("super: só com o rendimento do site já sai a %, e contribuição não informada fica null", ()=>{
   const r=resumoSuper(sup({data:"2026-06-30",saldo:10000},{data:"2026-12-28",saldo:10300,rendInformado:300}));
