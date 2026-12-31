@@ -21,6 +21,7 @@ calcValorLiquidoRF,
 grahamDefensivo, numeroGraham, precoTetoBazin, checklistBuyAndHold, CHECKLIST_PADRAO, cagrLucro,
 filtraFii, FII_PADRAO, serieRendimentosFii, resumoRendimentosFii, serieRecortada, coberturaFfoFii,
 } from "./calc.mjs";
+import {buscarAjuda} from "./ajuda.mjs";
 import {decodificar,parseOFX,parseCSV,parsePDF,montarLinhas,criarApelidos,casarRecorrencias,acharRegra,regraCasa,salvarRegra,categorizarItens,textoDeRegra,sugerirBanco,conciliar,acharIgual,aplicarImportacao,acharOutraPonta,lerValor} from "./extrato.mjs";
 import {criarSync,mesclar3} from "./sync.mjs";
 import pdfUrl from "pdfjs-dist/legacy/build/pdf.min.mjs?url";
@@ -516,6 +517,28 @@ function Modal({title,onClose,children,wide}){
       {children}
     </div>
   </div>;
+}
+// Guia do app: o texto mora em src/ajuda.mjs. Abre com os assuntos da aba atual.
+function AjudaModal({tab,onIr,onClose}){
+  const [busca,setBusca]=useState(""),[aberto,setAberto]=useState(null);
+  const rico=s=>s.split(/\[\[(.+?)\]\]/).map((x,i)=>i%2?<b key={i} style={{color:D.text}}>{x}</b>:x);
+  const achados=buscarAjuda(busca),q=busca.trim(),daqui=achados.filter(t=>t.aba===tab),resto=achados.filter(t=>t.aba!==tab);
+  const grupos=q?[[`${achados.length} assunto${achados.length!==1?"s":""}`,achados]]:[[`Nesta aba: ${TABS[tab]}`,daqui],[daqui.length?"Todos os outros":"Todos os assuntos",resto]];
+  return <Modal title="❓ Como usar o app" onClose={onClose} wide>
+    <input value={busca} onChange={e=>setBusca(e.target.value)} placeholder="Buscar: cartão, extrato, saldo…" aria-label="Buscar na ajuda"/>
+    {q&&!achados.length&&<p style={{fontSize:13,color:D.text3,margin:0}}>Nada com essas palavras. Tente uma só, como “fatura”.</p>}
+    {grupos.filter(g=>g[1].length).map(([nome,ts])=><div key={nome}>
+      <p style={{fontSize:12,fontWeight:700,color:D.text3,margin:"0 0 6px"}}>{nome}</p>
+      {ts.map(t=>{const ab=aberto===t.id;return <div key={t.id} style={{background:D.bg3,border:`1px solid ${ab?D.green+"66":D.border}`,borderRadius:10,marginBottom:6}}>
+        <button onClick={()=>setAberto(ab?null:t.id)} aria-expanded={ab} style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8,width:"100%",padding:"12px",border:"none",background:"none",cursor:"pointer",textAlign:"left",fontSize:14,fontWeight:600,color:D.text}}><span>{t.aba===null?"⭐":TAB_ICONES[t.aba]} {t.titulo}</span><span style={{color:D.text3,fontSize:11}}>{ab?"▲":"▼"}</span></button>
+        {ab&&<div style={{padding:"0 12px 12px"}}>
+          <ol style={{margin:0,paddingLeft:20,fontSize:13,lineHeight:1.6,color:D.text2}}>{t.passos.map((p,i)=><li key={i} style={{marginBottom:4}}>{rico(p)}</li>)}</ol>
+          {t.dica&&<p style={{margin:"8px 0 0",fontSize:12,lineHeight:1.5,color:D.gold}}>{rico(t.dica)}</p>}
+          {t.aba!==null&&t.aba!==tab&&<div style={{marginTop:10}}><Btn sm outline onClick={()=>onIr(t.aba)}>Ir para {TABS[t.aba]}</Btn></div>}
+        </div>}
+      </div>;})}
+    </div>)}
+  </Modal>;
 }
 function SeloIA(){return <p role="note" style={{margin:"6px 0",padding:"6px 10px",borderRadius:8,border:`1px solid ${D.gold}66`,background:D.gold+"14",fontSize:11,lineHeight:1.5,color:D.gold}}>⚠️ Estimativa de IA: números e opiniões não conferidos e podem estar errados. Não decida compra ou venda por eles.</p>;}
 function Badge({children,color}){const c=color||D.green;return <span style={{fontSize:10,background:c+"22",color:c,borderRadius:20,padding:"2px 8px",fontWeight:600,border:`1px solid ${c}44`}}>{children}</span>;}
@@ -5756,7 +5779,7 @@ function AppInner(){
   const [modalSal,setModalSal]=useState(false);const [salForm,setSalForm]=useState({});
   const [modalTransf,setModalTransf]=useState(false);const [transfForm,setTransfForm]=useState({});
   const [modalBk,setModalBk]=useState(null); // null | {loading} | {lista} | {erro}
-  const [modalPush,setModalPush]=useState(false);const [pushBusy,setPushBusy]=useState(false);
+  const [modalPush,setModalPush]=useState(false);const [ajuda,setAjuda]=useState(false);const [pushBusy,setPushBusy]=useState(false);
   const [projSal,setProjSal]=useState(()=>lsGet("proj_sal")||{}); // por perfil: incluir salário na projeção?
   const [catDet,setCatDet]=useState(null); // {cat,tipo} aberto no gráfico de pizza
   const saveTimer=useRef(null);
@@ -6375,6 +6398,7 @@ function AppInner(){
           <button title="Importar dados" onClick={()=>importRef.current.click()} style={{padding:"5px 10px",borderRadius:16,fontSize:11,cursor:"pointer",background:"transparent",border:`1px solid ${D.border}`,color:D.text3}}>⬆️</button>
           <button onClick={abrirBackups} title="Backups automáticos" style={{padding:"5px 10px",borderRadius:16,fontSize:11,cursor:"pointer",background:"transparent",border:`1px solid ${D.border}`,color:D.text3}}>🕒</button>
           <button onClick={()=>setModalPush(true)} title="Notificações" style={{padding:"5px 10px",borderRadius:16,fontSize:11,cursor:"pointer",background:"transparent",border:`1px solid ${D.border}`,color:D.text3}}>🔔</button>
+          <button onClick={()=>setAjuda(true)} title="Como usar o app" aria-label="Como usar o app" style={{padding:"5px 10px",borderRadius:16,fontSize:11,cursor:"pointer",background:"transparent",border:`1px solid ${D.border}`,color:D.text3}}>❓</button>
           <input ref={importRef} type="file" accept=".json" onChange={importar} style={{display:"none"}}/>
           </div>
         </div>
@@ -6579,6 +6603,7 @@ function AppInner(){
       {tab===7&&<SplitwiseTab currency={currency} userEmail={session?.user?.email} userId={session?.user?.id}/>}
       {tab===8&&<RelatoriosTab data={data} currency={currency}/>}
       {tab===9&&<PrevisaoTab key={profileId} data={data} setData={setData} currency={currency} profileId={profileId} projSal={projSal} setProjSal={setProjSal} allData={allData} cambio={cambio}/>}
+      {ajuda&&<AjudaModal tab={tab} onClose={()=>setAjuda(false)} onIr={i=>{setAjuda(false);setTab(i);window.scrollTo(0,0);}}/>}
       {modalPush&&<Modal title="🔔 Notificações" onClose={()=>setModalPush(false)}>
         <p style={{fontSize:12,color:D.text2,marginTop:0,lineHeight:1.6}}>Receba um aviso na manhã do dia em que houver <b>provento a receber</b> ou <b>conta recorrente</b>. Ative em cada aparelho que quiser avisar.</p>
         <p style={{fontSize:11,color:D.text3,lineHeight:1.6}}>📱 iPhone: só funciona com o app instalado na <b>Tela de Início</b> e aberto por lá (iOS 16.4+). A notificação é enviada ~7h (Sydney).</p>

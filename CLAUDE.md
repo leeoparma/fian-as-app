@@ -457,3 +457,8 @@ Caso real (10/08/2026): a trava anti-base64 foi commitada em `89b1499` e reporta
 - Card "Já paguei e a fatura continua aberta" (`ConferirCartao`): `pagamentosSoltos` só SUGERE saídas sem entrada no cartão; `ligarAoCartao` age no que o usuário marcou (as duas pontas com o mesmo `pagamentoFaturaId`). "Visa" sozinho nunca é tratado como cartão: no perfil do Leo é a categoria do visto.
 - Acerto pelo saldo do banco só no sentido "o app cobra a mais" (receita no cartão, categoria interna). Se o banco cobra mais, faltam compras: o app avisa e não lança nada.
 - Transferência da aba Bancos tem campo de data (vazio = hoje, calculado na hora de lançar).
+
+## Guia do app (botão ❓) — 31/12/2026
+
+- Texto em `src/ajuda.mjs` (`TEMAS`), tela em `AjudaModal`. `[[nome]]` = rótulo da tela; `tests/ajuda.test.mjs` falha se ele sumir do App.jsx. O teste garante que o NOME existe, não que o passo continua certo: **mudou um fluxo, releia o tema dele.**
+- `aba` é o índice em `TABS`: mudar a ordem das abas exige corrigir aqui.
