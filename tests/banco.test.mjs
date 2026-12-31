@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {compararRF,naDataDoBanco,campos,dadosDoBanco,correcaoDoBanco,nomeDoBanco,semelhanca,taxaBanco,taxaApp} from "../src/banco.mjs";
+import {compararRF,naDataDoBanco,campos,dadosDoBanco,correcaoDoBanco,nomeDoBanco,planoBanco,montarAjustes,aplicarAjustes,semelhanca,taxaBanco,taxaApp} from "../src/banco.mjs";
 import {responder} from "../api/bancos.mjs";
 const IT="item-aaaa-1111",ENV={BANCOS_USER_ID:"leo",PLUGGY_CLIENT_ID:"cid",PLUGGY_CLIENT_SECRET:"SEGREDO",PLUGGY_ITEMS:IT};
 const R=(st,j)=>({ok:st<400,status:st,json:async()=>j});
@@ -134,4 +134,52 @@ test("naDataDoBanco: mostra o valor do app naquele dia e ignora CDB que ainda n�
   const novos=[["x",100],["y",200],["z",300]],c=compararRF(novos.map(([id,v])=>A(id,v,{aplicado:v,data:"2026-12-31"})),novos.map(([id,v])=>B(id,v,{aplicado:v,inicio:"2026-12-31"})));
   assert.equal(c.pares.length,3);
   assert.equal(naDataDoBanco(c,id=>novos.find(n=>n[0]===id)[1],"2026-12-31").dia,null);
+});
+
+// Caso do Leo em 01/01/2027: tocou em adicionar e o Comodidade antigo ficou → mesmo dinheiro duas vezes.
+const B7457=()=>B("b1",7608.87,{nome:"CDB - BANCO C6 S.A.",aplicado:7457,inicio:"2026-11-03",taxa:104.5,fixa:0,vencimento:"2028-11-07"});
+const invA=(id,k)=>({id,tipo:"Renda Fixa",descricao:id,quantidade:1,precoMedio:0,valorInvestido:k.aplicado,valor:k.aplicado,valorAtual:k.aplicado,indice:"CDI",rfTipo:"pct",pctIndice:100,taxaRF:0,bancoId:"c6",...k});
+const novo=()=>invA("novo",{aplicado:7457,data:"2026-11-03",vencimento:"2028-11-07",pctIndice:104.5});
+const velho=k=>invA("velho",{aplicado:7453,data:"2026-10-30",vencimento:"2029-10-30",descricao:"CDB Comodidade",...k});
+const bv=k=>invA("bv",{aplicado:7457,data:"2026-11-03",vencimento:"2027-10-12",descricao:"CDB Banco BV",bancoId:null,...k});
+const cmpDe=(invs,bs)=>compararRF(invs.map(i=>({...i,valor:i.aplicado})),bs);
+let nId=0;const op=(k={})=>({contaId:"c6",novoId:()=>`n${++nId}`,valorDe:i=>i.valorInvestido+10,...k});
+const ordena=d=>({investimentos:[...d.investimentos].sort((a,b)=>a.id<b.id?-1:1),transacoes:[...d.transacoes].sort((a,b)=>a.id<b.id?-1:1)});
+test("planoBanco: tira o repetido, e nunca o de outro banco", ()=>{
+  const p=planoBanco(cmpDe([novo(),velho(),bv()],[B7457()]),{contaId:"c6"});
+  assert.deepEqual(p.map(x=>[x.tipo,x.app.id,x.fica?.id]),[["tirar","velho","novo"]]);
+  assert.deepEqual(planoBanco(cmpDe([novo(),velho({bancoId:"outro"})],[B7457()]),{contaId:"c6"}),[]);
+  for(const k of [{aplicado:7300},{data:"2026-09-01"},{indice:"IPCA",rfTipo:"mais",taxaRF:6}])assert.deepEqual(planoBanco(cmpDe([novo(),velho(k)],[B7457()]),{contaId:"c6"}),[],JSON.stringify(k));
+});
+test("planoBanco: antigo com dado diferente é corrigido, não duplicado; sem parecido, adiciona", ()=>{
+  const c=cmpDe([velho(),bv()],[B7457()]);assert.equal(c.pares.length,0);
+  const p=planoBanco(c,{contaId:"c6"});
+  assert.deepEqual(p.map(x=>[x.tipo,x.app?.id,x.difere?.map(d=>d.campo)]),[["corrigir","velho",["valor aplicado","data da compra","vencimento","taxa"]]]);
+  assert.deepEqual(planoBanco(cmpDe([bv()],[B7457()]),{contaId:"c6"}).map(x=>x.tipo),["adicionar"]);
+  assert.deepEqual(planoBanco(c,{contaId:"c6",incompleto:true}),[]);
+  assert.deepEqual(planoBanco(cmpDe([],[{...B7457(),taxa:null}]),{}),[]);
+});
+test("montarAjustes: repetido sai com UMA saída na conta, e desfazer devolve tudo", ()=>{
+  const t=(id,v)=>({id,tipo:"despesa",valor:v,bancoId:"c6"}),mercado=t("mercado",50);
+  for(const [av,an,fica] of [["tv",null,["mercado","tv"]],["tv","tn",["mercado","tn"]],[null,"tn",["mercado","tn"]],[null,null,["mercado"]]]){
+    const d={outro:1,investimentos:[{...velho(),...(av&&{aplicacaoTxId:av})},{...novo(),...(an&&{aplicacaoTxId:an})},bv()],transacoes:[mercado,...(av?[t(av,7453)]:[]),...(an?[t(an,7457)]:[])]};
+    const m=montarAjustes(planoBanco(cmpDe(d.investimentos,[B7457()]),{contaId:"c6"}),d,op()),x=aplicarAjustes(d,m.faz);
+    assert.deepEqual(x.investimentos.map(i=>i.id),["novo","bv"]);assert.deepEqual(x.transacoes.map(i=>i.id),fica);
+    assert.equal(x.investimentos[0].aplicacaoTxId,fica[1]);assert.equal(x.outro,1);
+    assert.deepEqual(ordena(aplicarAjustes(x,m.volta)),ordena(d));
+  }
+});
+test("montarAjustes: corrigir e adicionar juntos, com e sem débito, e desfazer", ()=>{
+  const b2=B("b2",2707.41,{nome:"CDB - BANCO C6 S.A.",aplicado:2680,inicio:"2026-12-01",taxa:105.5,fixa:0,vencimento:"2028-11-30"});
+  const d={investimentos:[velho({marca:"fica"}),bv()],transacoes:[]},plano=planoBanco(cmpDe(d.investimentos,[B7457(),b2]),{contaId:"c6"});
+  assert.deepEqual(plano.map(x=>x.tipo).sort(),["adicionar","corrigir"]);
+  const m=montarAjustes(plano,d,op({debitar:true})),x=aplicarAjustes(d,m.faz),[a,,n]=x.investimentos;
+  assert.deepEqual([a.id,a.marca,a.descricao,a.valorInvestido,a.data,a.vencimento,a.pctIndice,a.valorAtual,a.lucro],["velho","fica","CDB Comodidade",7457,"2026-11-03","2028-11-07",104.5,7467,10]);
+  assert.deepEqual([n.descricao,n.bancoId,n.valorInvestido,n.aplicacaoTxId===x.transacoes[0].id,x.transacoes[0].valor,x.transacoes[0].data],["CDB C6 105,5% CDI","c6",2680,true,2680,"2026-12-01"]);
+  assert.deepEqual(aplicarAjustes(x,m.volta),d);
+  const s=aplicarAjustes(d,montarAjustes(plano,d,op()).faz);assert.deepEqual(s.transacoes,[]);assert.equal(s.investimentos[2].aplicacaoTxId,undefined);
+});
+test("planoBanco: um ativo do app só é usado uma vez", ()=>{
+  const dois=[B7457(),{...B7457(),id:"b2",aplicado:7460,taxa:103}];
+  assert.deepEqual(planoBanco(cmpDe([velho()],dois),{contaId:"c6"}).map(x=>x.tipo).sort(),["adicionar","corrigir"]);
 });

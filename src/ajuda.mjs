@@ -49,7 +49,7 @@ export const TEMAS=[
     passos:["Primeira compra: [[+ Novo ativo]].","Comprou mais do mesmo ativo: ➕ no quadro dele. O preço médio é recalculado.","Vendeu: ➖ no quadro dele.","Recebeu: [[Dividendo]]."],
     dica:"Não crie o mesmo ativo duas vezes. Use o ➕."},
   {id:"conferir",aba:4,titulo:"Conferir os CDBs com o banco (Brasil)",
-    passos:["No perfil Brasil, em Investimentos, abra [[Renda Fixa]].","Em [[Conferir com o banco]], toque em Buscar.","Apareceu em “Só no banco”: toque em [[+ Adicionar ao app]]. Se é um que você já cadastrou diferente, escolha em [[É um que já está no app…]].","Apareceu um campo em amarelo: toque em [[Corrigir no app]]."],
+    passos:["No perfil Brasil, em Investimentos, abra [[Renda Fixa]].","Em [[Conferir com o banco]], toque em Buscar.","Se aparecer uma lista de ajustes, leia e toque em [[Deixar igual ao banco]]. Dá para desfazer."],
     dica:"O banco manda o valor de um dia anterior. O quadro compara os dois no mesmo dia; o total do app continua sendo o de hoje."},
   {id:"dividir",aba:7,titulo:"Dividir despesas com outra pessoa",
     passos:["Na aba Splitwise, toque em [[Novo grupo]] e passe o código para a pessoa.","Ela usa [[Entrar com código]], e você aprova.","Lancem as despesas no grupo. O app mostra quem deve para quem."]},

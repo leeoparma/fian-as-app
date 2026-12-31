@@ -36,6 +36,9 @@ export function campos(app,b){
   if(tb?.modo)pr("taxa",txTaxa(ta),txTaxa(tb),ta.ind===tb.ind&&ta.modo===tb.modo&&Math.abs(ta.v-tb.v)<=0.011);
   return out;
 }
+// "CDB Banco BV" nunca é um CDB do C6, mesmo com valor e data iguais. Só vale se os dois nomes dizem o banco.
+const nomeBanco=n=>/\bbanco\s+(\S+)/i.exec(n||"")?.[1].toLowerCase();
+const outroBanco=(a,b)=>{const x=nomeBanco(a.descricao),y=nomeBanco(b.nome);return!!x&&!!y&&x!==y;};
 // Parece o mesmo, com algum campo diferente: precisa do valor aplicado mais um, ou data e taxa.
 function pareceMesmo(a,b){
   const c=campos(a,b),ok=n=>c.some(x=>x.campo===n&&x.ok),n=c.filter(x=>x.ok).length;
@@ -51,7 +54,7 @@ export function compararRF(ativos,investimentos){
   const ua=new Set(),ub=new Set(),pares=[];
   for(const o of op){if(ua.has(o.i)||ub.has(o.j))continue;ua.add(o.i);ub.add(o.j);const a=ativos[o.i],b=banco[o.j];pares.push({app:a,banco:b,dif:c2(vBanco(b)-a.valor),semBruto:!ehNum(b.bruto)});}
   const op2=[];
-  (ativos||[]).forEach((a,i)=>{if(!ua.has(i))banco.forEach((b,j)=>{if(ub.has(j))return;const n=pareceMesmo(a,b);if(n)op2.push({i,j,n,d:Math.abs(a.valor-vBanco(b))});});});
+  (ativos||[]).forEach((a,i)=>{if(!ua.has(i))banco.forEach((b,j)=>{if(ub.has(j)||outroBanco(a,b))return;const n=pareceMesmo(a,b);if(n)op2.push({i,j,n,d:Math.abs(a.valor-vBanco(b))});});});
   op2.sort((x,y)=>y.n-x.n||x.d-y.d);
   for(const o of op2){if(ua.has(o.i)||ub.has(o.j))continue;ua.add(o.i);ub.add(o.j);const a=ativos[o.i],b=banco[o.j];pares.push({app:a,banco:b,dif:c2(vBanco(b)-a.valor),semBruto:!ehNum(b.bruto)});}
   // O dado do banco costuma ser da véspera (às vezes de sexta): até ~2 dias de juros não é erro.
@@ -101,4 +104,51 @@ export function naDataDoBanco(cmp,valorEm,hoje,voltar=10){
     return{...p,app:{...p.app,valor:v},dif,normal:Math.abs(dif)<=Math.max(1,b*0.0012)};
   }).sort((x,y)=>Math.abs(y.dif)-Math.abs(x.dif));
   return{...cmp,pares,dia,iguais:pares.filter(p=>igual(p.dif,0)).length,difPares:c2(pares.reduce((t,p)=>t+p.dif,0))};
+}
+
+// ── Um botão só (01/01/2027) ─────────────────────────────────────────────────
+// O mesmo dinheiro com cadastro diferente: valor a até 1%, compra a até 31 dias, mesmo índice.
+const gemeo=(a,b)=>ehNum(a.aplicado)&&b.aplicado>0&&Math.abs(a.aplicado-b.aplicado)/b.aplicado<=0.01&&data(a.data)&&data(b.inicio)&&dias(a.data,b.inicio)<=31&&taxaApp(a).ind===taxaBanco(b)?.ind;
+// O que falta para o app ficar igual ao banco. Banco respondeu pela metade → nada é sugerido.
+// Ativo que só está no app e não é repetido (outro banco, resgatado) nunca entra na lista.
+export function planoBanco(cmp,{contaId=null,incompleto=false}={}){
+  if(incompleto)return[];
+  const itens=[],usados=new Set(),livre=a=>!usados.has(a.id)&&(!a.bancoId||!contaId||a.bancoId===contaId);
+  for(const p of cmp.pares)if(p.difere.length&&dadosDoBanco(p.banco))itens.push({tipo:"corrigir",id:`c_${p.app.id}`,app:p.app,banco:p.banco,difere:p.difere});
+  for(const b of cmp.soBanco){
+    if(!dadosDoBanco(b))continue;
+    const a=cmp.soApp.find(x=>livre(x)&&!outroBanco(x,b)&&gemeo(x,b));
+    if(a){usados.add(a.id);itens.push({tipo:"corrigir",id:`c_${a.id}`,app:a,banco:b,difere:campos(a,b).filter(c=>c.app!==c.banco)});}
+    else itens.push({tipo:"adicionar",id:`a_${b.id}`,banco:b});
+  }
+  for(const a of cmp.soApp){
+    const p=livre(a)&&cmp.pares.find(x=>!outroBanco(a,x.banco)&&gemeo(a,x.banco));
+    if(p)itens.push({tipo:"tirar",id:`t_${a.id}`,app:a,fica:p.app});
+  }
+  return itens;
+}
+// {tira,muda,novos,tx,tiraTx}: serve para aplicar e, invertido, para desfazer.
+export function aplicarAjustes(d,m){
+  const muda=new Map(m.muda.map(i=>[i.id,i])),tira=new Set(m.tira),tiraTx=new Set(m.tiraTx);
+  return{...d,investimentos:[...d.investimentos.filter(i=>!tira.has(i.id)).map(i=>muda.get(i.id)||i),...m.novos],transacoes:[...d.transacoes.filter(t=>!tiraTx.has(t.id)),...m.tx]};
+}
+// Repetido que sai: fica UMA saída na conta. Se só o antigo tinha, ela passa para o que fica.
+export function montarAjustes(itens,d,{contaId=null,debitar=false,novoId,valorDe}){
+  const muda=new Map(),novos=[],tira=[],tx=[],tiraTx=[],acha=id=>muda.get(id)||d.investimentos.find(i=>i.id===id);
+  const conta=i=>{const v=valorDe(i);return{...i,valorAtual:v,lucro:v-i.valorInvestido};};
+  for(const x of itens){
+    if(x.tipo==="corrigir"){const a=acha(x.app.id),c=correcaoDoBanco(x.banco,x.difere);if(a&&c)muda.set(a.id,conta({...a,...c}));}
+    else if(x.tipo==="adicionar"){
+      const i=conta({id:novoId(),tipo:"Renda Fixa",ticker:"",quantidade:1,precoMedio:0,...dadosDoBanco(x.banco),descricao:nomeDoBanco(x.banco),bancoId:contaId});
+      if(debitar&&contaId){i.aplicacaoTxId=novoId();tx.push({id:i.aplicacaoTxId,tipo:"despesa",descricao:`Aplicação: ${i.descricao}`,valor:i.valorInvestido,categoria:"Aplicação",data:i.data,bancoId:contaId});}
+      novos.push(i);
+    }else{
+      const a=acha(x.app.id),f=acha(x.fica.id);if(!a||!f)continue;
+      tira.push(a.id);
+      if(a.aplicacaoTxId){if(f.aplicacaoTxId)tiraTx.push(a.aplicacaoTxId);else muda.set(f.id,{...f,aplicacaoTxId:a.aplicacaoTxId});}
+    }
+  }
+  const de=id=>d.investimentos.find(i=>i.id===id);
+  return{faz:{tira,muda:[...muda.values()],novos,tx,tiraTx},
+    volta:{tira:novos.map(i=>i.id),muda:[...muda.keys()].map(de),novos:tira.map(de),tx:d.transacoes.filter(t=>tiraTx.includes(t.id)),tiraTx:tx.map(t=>t.id)}};
 }
