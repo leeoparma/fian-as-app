@@ -465,7 +465,7 @@ Caso real (10/08/2026): a trava anti-base64 foi commitada em `89b1499` e reporta
 
 ## Conferir com o banco (Pluggy Passport) — 31/12/2026
 
-- **Só leitura, só comparação, só perfil BR.** `api/bancos.mjs` (função do Vercel, sobe com o push; NÃO é o Worker) → `CompararBanco` na aba Investimentos > Renda Fixa. Nada é gravado em `profiles.data`.
+- **No banco é só leitura; no app, só o que o usuário toca (com Desfazer); só perfil BR.** Nada entra sozinho: se a Pluggy responder pela metade, um lançamento automático apagaria ou duplicaria CDB. `api/bancos.mjs` (função do Vercel, sobe com o push; NÃO é o Worker) → `CompararBanco` na aba Investimentos > Renda Fixa. `dadosDoBanco`/`correcaoDoBanco` (src/banco.mjs) montam os campos e `gravarDoBanco` (InvestimentosTab) grava; valor calculado a mais de 1% do banco avisa de possível resgate parcial. O débito na conta é opção, desligada por padrão.
 - **Trava:** o login do Supabase é aberto a cadastro, então token válido não basta. `BANCOS_USER_ID` (uuid do dono) tem que bater; vazio → ninguém entra. Não afrouxar.
 - Variáveis no Vercel: `BANCOS_USER_ID`, `PLUGGY_CLIENT_ID`, `PLUGGY_CLIENT_SECRET`, `PLUGGY_ITEMS` (itemIds separados por vírgula). Mudou variável → precisa de novo deploy. Nunca `VITE_*`: iria para o navegador.
 - A resposta não leva CPF, titular nem número de conta. Pluggy: `amount` = bruto, `balance` = líquido; comparar com o bruto, que é o que o app calcula. IPCA+x vem `rate` 100 + `fixedAnnualRate` x.

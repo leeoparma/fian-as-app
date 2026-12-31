@@ -23,7 +23,7 @@ filtraFii, FII_PADRAO, serieRendimentosFii, resumoRendimentosFii, serieRecortada
 } from "./calc.mjs";
 import {buscarAjuda} from "./ajuda.mjs";
 import {SUPA_URL,SUPA_KEY} from "./supaPublico.mjs";
-import {compararRF} from "./banco.mjs";
+import {compararRF,campos,dadosDoBanco,correcaoDoBanco,nomeDoBanco} from "./banco.mjs";
 import {decodificar,parseOFX,parseCSV,parsePDF,montarLinhas,criarApelidos,casarRecorrencias,acharRegra,regraCasa,salvarRegra,categorizarItens,textoDeRegra,sugerirBanco,conciliar,acharIgual,aplicarImportacao,acharOutraPonta,lerValor} from "./extrato.mjs";
 import {criarSync,mesclar3} from "./sync.mjs";
 import pdfUrl from "pdfjs-dist/legacy/build/pdf.min.mjs?url";
@@ -2576,8 +2576,8 @@ ${paginas}
 
 // ── Investimentos Tab ─────────────────────────────────────────────────────────
 // Renda fixa do app × banco, pelo Pluggy Passport (api/bancos.mjs). Só mostra; não grava nada.
-function CompararBanco({ativos,currency,userId}){
-  const [r,setR]=useState(null),[ocupado,setOcupado]=useState(false),[copiou,setCopiou]=useState(false);
+function CompararBanco({ativos,currency,userId,contas,aoGravar}){
+  const [r,setR]=useState(null),[ocupado,setOcupado]=useState(false),[copiou,setCopiou]=useState(false),[debitar,setDebitar]=useState(false),[feito,setFeito]=useState(null);
   async function buscar(){
     setOcupado(true);
     try{
@@ -2591,12 +2591,19 @@ function CompararBanco({ativos,currency,userId}){
   const bancos=r?.bancos||[],comErro=bancos.filter(b=>!b.ok),cmp=r?.bancos?compararRF(ativos,bancos.flatMap(b=>b.investimentos)):null;
   const mostra=v=>typeof v==="number"?f(v):/^\d{4}-\d{2}-\d{2}/.test(v)?dBRcurta(v.slice(0,10)):v;
   const linha=(k,a,b)=><div key={k} style={{display:"flex",justifyContent:"space-between",gap:8,padding:"6px 0",borderTop:`1px solid ${D.border}`,fontSize:12}}><span style={{color:D.text2,minWidth:0,overflowWrap:"anywhere"}}>{a}</span><span style={{whiteSpace:"nowrap",textAlign:"right"}}>{b}</span></div>;
+  // Conta do app onde os outros CDBs deste banco já estão vinculados
+  const votos={};(cmp?.pares||[]).forEach(x=>{if(x.app.bancoId)votos[x.app.bancoId]=(votos[x.app.bancoId]||0)+1;});
+  const contaId=Object.keys(votos).sort((a,b)=>votos[b]-votos[a])[0]||null,conta=(contas||[]).find(c=>c.id===contaId);
+  const gravar=(o,texto)=>{const volta=aoGravar(o);if(volta)setFeito({texto,volta});};
+  const adicionar=b=>gravar({novo:{...dadosDoBanco(b),descricao:nomeDoBanco(b),bancoId:conta?contaId:null},bruto:b.bruto,debitar:!!conta&&debitar},`${nomeDoBanco(b)} adicionado.`);
+  const corrigir=(a,b,difere)=>gravar({appId:a.id,muda:correcaoDoBanco(b,difere),bruto:b.bruto,lista:difere.map(c=>`${c.campo}: ${mostra(c.app)} → ${mostra(c.banco)}`),nome:a.descricao},`${a.descricao} corrigido.`);
   return <Card style={{marginBottom:12}}>
     <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8}}>
       <p style={{margin:0,fontSize:14,fontWeight:700,color:D.text}}>🏦 Conferir com o banco</p>
       <Btn sm onClick={buscar} disabled={ocupado}>{ocupado?"Buscando…":r?"Buscar de novo":"Buscar"}</Btn>
     </div>
-    <p style={p}>Lê seus investimentos no banco e compara com o app. Não muda nada em nenhum dos dois.</p>
+    <p style={p}>Lê sua renda fixa no banco e compara com o app. No banco nada muda; no app, só o que você tocar.</p>
+    {feito&&<p style={{...p,color:D.green}}>✓ {feito.texto} <button onClick={()=>{feito.volta();setFeito(null);}} style={{border:"none",background:"none",color:D.blue,cursor:"pointer",fontSize:12,textDecoration:"underline",padding:0}}>Desfazer</button></p>}
     {r?.erro==="configurar"?<div style={{marginTop:8,padding:"8px 10px",background:D.bg3,borderRadius:8}}>
       <p style={{...p,margin:0,color:D.gold}}>Falta configurar no Vercel: {(r.falta||[]).join(", ")}.</p>
       {(r.falta||[]).includes("BANCOS_USER_ID")&&<><p style={p}>O valor de <b>BANCOS_USER_ID</b> é o código do seu login:</p>
@@ -2608,11 +2615,13 @@ function CompararBanco({ativos,currency,userId}){
       {bancos.filter(b=>b.atualizado).map((b,i)=><p key={i} style={p}>{b.nome}: dados de {new Date(b.atualizado).toLocaleString("pt-BR",{day:"2-digit",month:"2-digit",hour:"2-digit",minute:"2-digit"})}</p>)}
       {cmp.pares.length>0?<div style={{marginTop:10}}>
         <p style={{fontSize:13,fontWeight:700,color:D.text2,margin:"0 0 4px"}}>Encontrados nos dois ({cmp.pares.length}) · diferença <span style={{color:cmp.pares.every(x=>x.normal)?D.green:D.gold}}>{sinal(cmp.difPares)}</span></p>
-        {cmp.pares.map(x=>linha(x.app.id,<>{x.app.descricao}<br/><span style={{color:D.text3,fontSize:11}}>no banco: {x.banco.nome}{x.banco.vencimento?` · vence ${dBRcurta(x.banco.vencimento)}`:""}</span>{x.difere.map(c=><span key={c.campo} style={{display:"block",color:D.gold,fontSize:11}}>{c.campo}: app {mostra(c.app)}, banco {mostra(c.banco)}</span>)}</>,<>
+        {cmp.pares.map(x=>linha(x.app.id,<>{x.app.descricao}<br/><span style={{color:D.text3,fontSize:11}}>no banco: {x.banco.nome}{x.banco.vencimento?` · vence ${dBRcurta(x.banco.vencimento)}`:""}</span>{x.difere.map(c=><span key={c.campo} style={{display:"block",color:D.gold,fontSize:11}}>{c.campo}: app {mostra(c.app)}, banco {mostra(c.banco)}</span>)}{x.difere.length>0&&dadosDoBanco(x.banco)&&<div style={{marginTop:4}}><Btn sm outline onClick={()=>corrigir(x.app,x.banco,x.difere)}>Corrigir no app</Btn></div>}</>,<>
           <b style={{color:x.normal?D.green:D.gold}}>{x.normal?"✓ ":""}{Math.abs(x.dif)<0.005?"igual":sinal(x.dif)}</b><br/><span style={{color:D.text3,fontSize:11}}>app {f(x.app.valor)}<br/>banco {f(x.banco.bruto??x.banco.liquido)}{x.semBruto?" (líquido)":""}</span></>))}
         <p style={p}>✓ = bate. O dado do banco costuma ser da véspera, então até uns 2 dias de juros de diferença é normal. + = o banco mostra mais que o app. Valores brutos, antes do imposto.</p>
       </div>:<p style={{...p,color:D.gold}}>Nenhum ativo casou com segurança. Veja as duas listas abaixo.</p>}
-      {cmp.soBanco.length>0&&<div style={{marginTop:10}}><p style={{fontSize:13,fontWeight:700,color:D.text2,margin:"0 0 4px"}}>Só no banco ({cmp.soBanco.length})</p>{cmp.soBanco.map((b,i)=>linha(b.id||i,<>{b.nome}<br/><span style={{color:D.text3,fontSize:11}}>{[b.inicio&&`desde ${dBRcurta(b.inicio)}`,b.aplicado!=null&&`aplicado ${f(b.aplicado)}`,b.taxa!=null&&`${b.taxa}% ${b.indice||""}`,b.fixa>0&&`${b.fixa}% ao ano`,b.vencimento&&`vence ${dBRcurta(b.vencimento)}`].filter(Boolean).join(" · ")}</span></>,f(b.bruto??b.liquido)))}</div>}
+      {cmp.soBanco.length>0&&<div style={{marginTop:10}}><p style={{fontSize:13,fontWeight:700,color:D.text2,margin:"0 0 4px"}}>Só no banco ({cmp.soBanco.length})</p>{conta&&<label style={{display:"flex",gap:8,alignItems:"flex-start",fontSize:12,color:D.text3,lineHeight:1.5,margin:"4px 0 6px",cursor:"pointer"}}><input type="checkbox" checked={debitar} onChange={e=>setDebitar(e.target.checked)} style={{width:16,height:16,flexShrink:0,marginTop:1}}/>Ao adicionar, tirar o valor da conta {conta.nome}. Marque só se o saldo dela no app ainda conta esse dinheiro.</label>}{cmp.soBanco.map((b,i)=>linha(b.id||i,<>{b.nome}<br/><span style={{color:D.text3,fontSize:11}}>{[b.inicio&&`desde ${dBRcurta(b.inicio)}`,b.aplicado!=null&&`aplicado ${f(b.aplicado)}`,b.taxa!=null&&`${b.taxa}% ${b.indice||""}`,b.fixa>0&&`${b.fixa}% ao ano`,b.vencimento&&`vence ${dBRcurta(b.vencimento)}`].filter(Boolean).join(" · ")}</span>{dadosDoBanco(b)?<div style={{display:"flex",flexWrap:"wrap",gap:6,marginTop:6,alignItems:"center"}}><Btn sm onClick={()=>adicionar(b)}>+ Adicionar ao app</Btn>
+        {cmp.soApp.length>0&&<select value="" aria-label="Atualizar um ativo que já está no app" onChange={e=>{const a=cmp.soApp.find(x=>x.id===e.target.value);if(a)corrigir(a,b,campos(a,b).filter(c=>c.app!==c.banco));}} style={{width:"auto",maxWidth:210,padding:"5px 8px",fontSize:12}}><option value="">É um que já está no app…</option>{cmp.soApp.map(a=><option key={a.id} value={a.id}>{a.descricao} · {f(a.aplicado)}</option>)}</select>}</div>
+        :<span style={{display:"block",color:D.gold,fontSize:11}}>O banco não mandou taxa, valor ou data. Cadastre à mão.</span>}</>,f(b.bruto??b.liquido)))}</div>}
       {cmp.soApp.length>0&&<div style={{marginTop:10}}><p style={{fontSize:13,fontWeight:700,color:D.text2,margin:"0 0 4px"}}>Só no app ({cmp.soApp.length})</p>{cmp.soApp.map(a=>linha(a.id,<>{a.descricao}<br/><span style={{color:D.text3,fontSize:11}}>{[a.data&&`desde ${dBRcurta(a.data)}`,`aplicado ${f(a.aplicado)}`,a.vencimento&&`vence ${dBRcurta(a.vencimento)}`].filter(Boolean).join(" · ")}</span></>,f(a.valor)))}<p style={p}>Pode ser de outro banco, já resgatado, ou com data, valor ou taxa diferente no cadastro.</p></div>}
       {linha("t",<b>Total da renda fixa</b>,<><b style={{color:D.text}}>app {f(cmp.totalApp)}</b><br/><b style={{color:D.text}}>banco {f(cmp.totalBanco)}</b></>)}
     </>}
@@ -2907,6 +2916,21 @@ function InvestimentosTab({data,setData,currency,profileId,userId}){
     }
     setData(d=>({...d,investimentos:form.editId?d.investimentos.map(x=>x.id===form.editId?i:x):[...d.investimentos,i],transacoes:novasTx.length?[...d.transacoes,...novasTx]:d.transacoes}));setModal(false);setForm({});
   }
+  // Dados da renda fixa vindos do banco (CompararBanco). Devolve a função de desfazer.
+  function gravarDoBanco({novo,appId,muda,bruto,debitar,lista,nome}){
+    const antes=appId?data.investimentos.find(x=>x.id===appId):null;
+    if(appId&&(!antes||!muda))return null;
+    const i=antes?{...antes,...muda}:{id:uid(),tipo:"Renda Fixa",ticker:"",quantidade:1,precoMedio:0,...novo};
+    i.valorAtual=calcValorAtualRFHistorico(i,seriesBCB,new Date()).valor;i.lucro=i.valorAtual-i.valorInvestido;
+    // Resgate parcial: o banco pode mandar o valor aplicado de antes do resgate
+    const longe=Number.isFinite(bruto)&&bruto>0&&Math.abs(i.valorAtual-bruto)/bruto>0.01;
+    const aviso=longe?`\n\nAtenção: com esses dados o app calcula ${fmtM(i.valorAtual,currency)}, e o banco mostra ${fmtM(bruto,currency)}. Pode ter havido resgate parcial.`:"";
+    if((antes||longe)&&!window.confirm(antes?`Mudar “${nome}” no app?\n\n${lista.join("\n")}${aviso}`:`Adicionar “${i.descricao}”?${aviso}`))return null;
+    const tx=!antes&&debitar&&i.bancoId?{id:uid(),tipo:"despesa",descricao:`Aplicação: ${i.descricao}`,valor:i.valorInvestido,categoria:"Aplicação",data:i.data,bancoId:i.bancoId}:null;
+    if(tx)i.aplicacaoTxId=tx.id;
+    setData(d=>({...d,investimentos:antes?d.investimentos.map(x=>x.id===i.id?i:x):[...d.investimentos,i],transacoes:tx?[...d.transacoes,tx]:d.transacoes}));
+    return()=>setData(d=>({...d,investimentos:antes?d.investimentos.map(x=>x.id===i.id?antes:x):d.investimentos.filter(x=>x.id!==i.id),transacoes:tx?d.transacoes.filter(t=>t.id!==tx.id):d.transacoes}));
+  }
   // Provento guarda `investimentoId` além do ticker. O ticker continua gravado
   // (é o que você lê na lista, e é o fallback dos lançamentos antigos), mas o
   // id é quem resolve ticker reaproveitado e duas posições do mesmo papel.
@@ -3173,7 +3197,7 @@ function InvestimentosTab({data,setData,currency,profileId,userId}){
         <div><p style={{margin:0,fontSize:14,fontWeight:700,color:D.text}}>🏛️ Renda Fixa</p><p style={{margin:0,fontSize:11,color:D.text3}}>Total: {fmtM(totalRF,currency)}</p></div>
         <Badge color={D.gold}>{rendaFixa.length} ativos</Badge>
       </div>
-      {profileId==="br"&&<CompararBanco currency={currency} userId={userId} ativos={rendaFixa.map(i=>({id:i.id,descricao:i.descricao||i.tipo,valor:calcValorAtualRFHistorico(i,seriesBCB,new Date()).valor,aplicado:valorAplicado(i),data:i.data,vencimento:i.vencimento,indice:i.indice,rfTipo:i.rfTipo,pctIndice:i.pctIndice,taxaRF:i.taxaRF}))}/>}
+      {profileId==="br"&&<CompararBanco currency={currency} userId={userId} contas={data.bancos} aoGravar={gravarDoBanco} ativos={rendaFixa.map(i=>({id:i.id,bancoId:i.bancoId,descricao:i.descricao||i.tipo,valor:calcValorAtualRFHistorico(i,seriesBCB,new Date()).valor,aplicado:valorAplicado(i),data:i.data,vencimento:i.vencimento,indice:i.indice,rfTipo:i.rfTipo,pctIndice:i.pctIndice,taxaRF:i.taxaRF}))}/>}
       <InvList invs={rendaFixa} emptyMsg="Nenhum ativo de renda fixa cadastrado."/>
     </div>}
 

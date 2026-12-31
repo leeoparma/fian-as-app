@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {compararRF,campos,semelhanca,taxaBanco,taxaApp} from "../src/banco.mjs";
+import {compararRF,campos,dadosDoBanco,correcaoDoBanco,nomeDoBanco,semelhanca,taxaBanco,taxaApp} from "../src/banco.mjs";
 import {responder} from "../api/bancos.mjs";
 const IT="item-aaaa-1111",ENV={BANCOS_USER_ID:"leo",PLUGGY_CLIENT_ID:"cid",PLUGGY_CLIENT_SECRET:"SEGREDO",PLUGGY_ITEMS:IT};
 const R=(st,j)=>({ok:st<400,status:st,json:async()=>j});
@@ -90,4 +90,21 @@ test("compararRF: casamento exato tem prioridade sobre o parecido; diferença gr
   const r=compararRF([A("ruim",1000,{pctIndice:90}),A("bom",1000)],[B("x",1003)]);
   assert.deepEqual([r.pares[0].app.id,r.pares[0].normal,r.soApp.map(a=>a.id)],["bom",false,["ruim"]]);
   assert.deepEqual(campos(A("a",1,{data:null,aplicado:null}),B("x",1)).map(c=>c.campo),["taxa"]);
+});
+
+test("dadosDoBanco: grava no formato do app e casa com o próprio banco na volta", ()=>{
+  const casos=[B("x",2707.41,{nome:"CDB - BANCO C6 S.A.",aplicado:2680,inicio:"2026-12-01",vencimento:"2028-11-30",taxa:105.5,fixa:0}),B("i",900,{taxa:100,indice:"IPCA",fixa:8.45}),B("p",900,{taxa:null,indice:null,fixa:14.2}),B("s",900,{taxa:100,indice:"SELIC"})];
+  assert.deepEqual(dadosDoBanco(casos[0]),{valorInvestido:2680,valor:2680,data:"2026-12-01",vencimento:"2028-11-30",indice:"CDI",rfTipo:"pct",pctIndice:105.5,taxaRF:0});
+  assert.deepEqual(casos.map(b=>{const d=dadosDoBanco(b);return[d.indice,d.rfTipo,d.pctIndice,d.taxaRF];}),[["CDI","pct",105.5,0],["IPCA","mais",100,8.45],["Prefixado","mais",100,14.2],["Selic","pct",100,0]]);
+  for(const b of casos){const d=dadosDoBanco(b),r=compararRF([{id:"n",descricao:"n",...d,aplicado:d.valorInvestido,valor:b.bruto}],[b]);assert.equal(r.pares.length,1);assert.deepEqual(r.pares[0].difere,[]);}
+  assert.equal(nomeDoBanco(casos[0]),"CDB C6 105,5% CDI");
+});
+test("dadosDoBanco: sem taxa, valor ou data não inventa", ()=>{
+  for(const k of [{taxa:null,indice:"CDI"},{indice:"DOLAR"},{aplicado:null},{aplicado:0},{inicio:null}])assert.equal(dadosDoBanco(B("x",100,k)),null);
+  assert.equal(correcaoDoBanco(B("x",100,{aplicado:null}),[{campo:"taxa"}]),null);
+});
+test("correcaoDoBanco: muda só o que difere", ()=>{
+  const b=B("x",7608.87,{aplicado:7457,inicio:"2026-11-03",taxa:104.5,vencimento:"2028-11-07"});
+  assert.deepEqual(correcaoDoBanco(b,[{campo:"vencimento"}]),{vencimento:"2028-11-07"});
+  assert.deepEqual(correcaoDoBanco(b,[{campo:"taxa"},{campo:"data da compra"}]),{indice:"CDI",rfTipo:"pct",pctIndice:104.5,taxaRF:0,data:"2026-11-03"});
 });

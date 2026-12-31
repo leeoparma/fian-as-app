@@ -61,3 +61,23 @@ export function compararRF(ativos,investimentos){
   return{pares,soApp:(ativos||[]).filter((_,i)=>!ua.has(i)),soBanco:banco.filter((_,j)=>!ub.has(j)),difPares:soma(pares.map(p=>p.dif)),
     totalApp:soma((ativos||[]).map(a=>a.valor)),totalBanco:soma(banco.map(vBanco))};
 }
+
+// ── Do banco para o cadastro, só quando o usuário toca (31/12/2026) ──────────
+// Campos do ativo no formato que saveInv grava. null = o banco não mandou o
+// suficiente (sem taxa, valor ou data): cadastrar à mão, nunca completar com chute.
+export function dadosDoBanco(b){
+  const t=taxaBanco(b);
+  if(!t?.modo||!(b.aplicado>0)||!data(b.inicio))return null;
+  const pct=t.modo==="pct";
+  return{valorInvestido:b.aplicado,valor:b.aplicado,data:b.inicio,vencimento:data(b.vencimento)?b.vencimento:"",indice:t.ind==="SELIC"?"Selic":t.ind,rfTipo:pct?"pct":"mais",pctIndice:pct?t.v:100,taxaRF:pct?0:t.v};
+}
+const CAMPOS={"valor aplicado":["valorInvestido","valor"],"data da compra":["data"],"vencimento":["vencimento"],"taxa":["indice","rfTipo","pctIndice","taxaRF"]};
+// Só os campos que diferem, para não regravar o que já estava certo.
+export function correcaoDoBanco(b,difere){
+  const d=dadosDoBanco(b);if(!d)return null;
+  return Object.fromEntries(difere.flatMap(x=>CAMPOS[x.campo]||[]).map(k=>[k,d[k]]));
+}
+export function nomeDoBanco(b){
+  const n=String(b.nome||"Renda fixa").replace(/\s*-\s*BANCO\s+/i," ").replace(/\s+S\.?\s?A\.?\s*$/i,"").trim(),t=txTaxa(taxaBanco(b));
+  return t?`${n} ${t}`:n;
+}
