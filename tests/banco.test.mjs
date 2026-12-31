@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {compararRF,naDataDoBanco,campos,dadosDoBanco,correcaoDoBanco,nomeDoBanco,planoBanco,montarAjustes,aplicarAjustes,semelhanca,taxaBanco,taxaApp} from "../src/banco.mjs";
+import {compararRF,naDataDoBanco,campos,dadosDoBanco,correcaoDoBanco,nomeDoBanco,planoBanco,analisarBanco,montarAjustes,aplicarAjustes,semelhanca,taxaBanco,taxaApp} from "../src/banco.mjs";
 import {responder} from "../api/bancos.mjs";
 const IT="item-aaaa-1111",ENV={BANCOS_USER_ID:"leo",PLUGGY_CLIENT_ID:"cid",PLUGGY_CLIENT_SECRET:"SEGREDO",PLUGGY_ITEMS:IT};
 const R=(st,j)=>({ok:st<400,status:st,json:async()=>j});
@@ -182,4 +182,37 @@ test("montarAjustes: corrigir e adicionar juntos, com e sem débito, e desfazer"
 test("planoBanco: um ativo do app só é usado uma vez", ()=>{
   const dois=[B7457(),{...B7457(),id:"b2",aplicado:7460,taxa:103}];
   assert.deepEqual(planoBanco(cmpDe([velho()],dois),{contaId:"c6"}).map(x=>x.tipo).sort(),["adicionar","corrigir"]);
+});
+
+const rfDe=l=>l.map(i=>({...i,valor:i.aplicado})),AGORA=Date.parse("2027-01-01T00:00:00Z");
+const bancoOk=(inv,k={})=>({ok:true,nome:"MeuPluggy",atualizado:"2026-12-31T06:52:00Z",contas:[],investimentos:inv,...k});
+const NOVO=()=>B("b9",5010,{nome:"CDB - BANCO C6 S.A.",aplicado:5000,inicio:"2026-12-28",taxa:103,fixa:0,vencimento:"2029-01-05"});
+test("analisarBanco: CDB novo vira sugestão, na conta onde os outros estão", ()=>{
+  const op={contas:[{id:"c6",nome:"C6 Bank"},{id:"xp",nome:"XP"}],agora:AGORA};
+  const a=analisarBanco([bancoOk([B7457(),NOVO()])],rfDe([novo(),bv({bancoId:"xp"})]),op);
+  assert.deepEqual([a.conta.nome,a.plano.map(x=>x.id),a.escondidos.length,a.paradoDesde],["C6 Bank",["a_b9"],0,null]);
+  assert.deepEqual(analisarBanco([bancoOk([B7457()])],rfDe([novo()]),op).plano,[]);
+});
+test("analisarBanco: resgatado no app não volta como sugestão enquanto o banco ainda mostra", ()=>{
+  const a=analisarBanco([bancoOk([B7457(),NOVO()])],rfDe([novo()]),{fora:["b9"],agora:AGORA});
+  assert.deepEqual([a.plano,a.escondidos.map(b=>b.id)],[[],["b9"]]);
+});
+test("analisarBanco: um banco com erro, ou dado velho, não gera ajuste e avisa", ()=>{
+  const e=analisarBanco([bancoOk([NOVO()]),{ok:false,nome:"Banco",atualizado:null,contas:[],investimentos:[]}],[],{agora:AGORA});
+  assert.deepEqual([e.plano,e.comErro.length],[[],1]);
+  const v=analisarBanco([bancoOk([B7457()],{atualizado:"2026-12-20T00:00:00Z"})],rfDe([novo()]),{agora:AGORA});
+  assert.equal(v.paradoDesde,"2026-12-20T00:00:00.000Z");
+});
+test("montarAjustes: quem calcula o valor recebe também o dado do banco", ()=>{
+  const d={investimentos:[],transacoes:[]},m=montarAjustes([{tipo:"adicionar",banco:NOVO()}],d,op({valorDe:(i,b)=>b.bruto}));
+  assert.deepEqual([m.faz.novos[0].valorAtual,m.faz.novos[0].lucro],[5010,10]);
+});
+
+test("analisarBanco: a conta é a da maioria dos CDBs; corrigir também recebe o dado do banco", ()=>{
+  const outros=["x1","x2"].map((id,k)=>invA(id,{aplicado:900+k*300,data:"2026-0"+(3+k)+"-10",vencimento:"2028-0"+(3+k)+"-10"}));
+  const nos=outros.map((i,k)=>B("p"+k,i.aplicado+5,{nome:"CDB - BANCO C6 S.A.",aplicado:i.aplicado,inicio:i.data,taxa:100,fixa:0,vencimento:i.vencimento}));
+  const a=analisarBanco([bancoOk([B7457(),...nos])],rfDe([novo(),...outros].map((i,k)=>k===0?{...i,bancoId:"a_xp"}:i)),{contas:[{id:"a_xp",nome:"XP"},{id:"c6",nome:"C6 Bank"}],agora:AGORA});
+  assert.equal(a.cmp.pares.length,3);assert.equal(a.conta.nome,"C6 Bank");
+  const d={investimentos:[velho()],transacoes:[]},m=montarAjustes(planoBanco(cmpDe(d.investimentos,[B7457()]),{contaId:"c6"}),d,op({valorDe:(i,b)=>b.bruto}));
+  assert.equal(m.faz.muda[0].valorAtual,7608.87);
 });

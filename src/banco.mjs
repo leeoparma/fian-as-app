@@ -111,7 +111,7 @@ export function naDataDoBanco(cmp,valorEm,hoje,voltar=10){
 const gemeo=(a,b)=>ehNum(a.aplicado)&&b.aplicado>0&&Math.abs(a.aplicado-b.aplicado)/b.aplicado<=0.01&&data(a.data)&&data(b.inicio)&&dias(a.data,b.inicio)<=31&&taxaApp(a).ind===taxaBanco(b)?.ind;
 // O que falta para o app ficar igual ao banco. Banco respondeu pela metade → nada é sugerido.
 // Ativo que só está no app e não é repetido (outro banco, resgatado) nunca entra na lista.
-export function planoBanco(cmp,{contaId=null,incompleto=false}={}){
+export function planoBanco(cmp,{contaId=null,incompleto=false,fora=[]}={}){
   if(incompleto)return[];
   const itens=[],usados=new Set(),livre=a=>!usados.has(a.id)&&(!a.bancoId||!contaId||a.bancoId===contaId);
   for(const p of cmp.pares)if(p.difere.length&&dadosDoBanco(p.banco))itens.push({tipo:"corrigir",id:`c_${p.app.id}`,app:p.app,banco:p.banco,difere:p.difere});
@@ -119,7 +119,7 @@ export function planoBanco(cmp,{contaId=null,incompleto=false}={}){
     if(!dadosDoBanco(b))continue;
     const a=cmp.soApp.find(x=>livre(x)&&!outroBanco(x,b)&&gemeo(x,b));
     if(a){usados.add(a.id);itens.push({tipo:"corrigir",id:`c_${a.id}`,app:a,banco:b,difere:campos(a,b).filter(c=>c.app!==c.banco)});}
-    else itens.push({tipo:"adicionar",id:`a_${b.id}`,banco:b});
+    else if(!fora.includes(b.id))itens.push({tipo:"adicionar",id:`a_${b.id}`,banco:b});
   }
   for(const a of cmp.soApp){
     const p=livre(a)&&cmp.pares.find(x=>!outroBanco(a,x.banco)&&gemeo(a,x.banco));
@@ -135,11 +135,11 @@ export function aplicarAjustes(d,m){
 // Repetido que sai: fica UMA saída na conta. Se só o antigo tinha, ela passa para o que fica.
 export function montarAjustes(itens,d,{contaId=null,debitar=false,novoId,valorDe}){
   const muda=new Map(),novos=[],tira=[],tx=[],tiraTx=[],acha=id=>muda.get(id)||d.investimentos.find(i=>i.id===id);
-  const conta=i=>{const v=valorDe(i);return{...i,valorAtual:v,lucro:v-i.valorInvestido};};
+  const conta=(i,b)=>{const v=valorDe(i,b);return{...i,valorAtual:v,lucro:v-i.valorInvestido};};
   for(const x of itens){
-    if(x.tipo==="corrigir"){const a=acha(x.app.id),c=correcaoDoBanco(x.banco,x.difere);if(a&&c)muda.set(a.id,conta({...a,...c}));}
+    if(x.tipo==="corrigir"){const a=acha(x.app.id),c=correcaoDoBanco(x.banco,x.difere);if(a&&c)muda.set(a.id,conta({...a,...c},x.banco));}
     else if(x.tipo==="adicionar"){
-      const i=conta({id:novoId(),tipo:"Renda Fixa",ticker:"",quantidade:1,precoMedio:0,...dadosDoBanco(x.banco),descricao:nomeDoBanco(x.banco),bancoId:contaId});
+      const i=conta({id:novoId(),tipo:"Renda Fixa",ticker:"",quantidade:1,precoMedio:0,...dadosDoBanco(x.banco),descricao:nomeDoBanco(x.banco),bancoId:contaId},x.banco);
       if(debitar&&contaId){i.aplicacaoTxId=novoId();tx.push({id:i.aplicacaoTxId,tipo:"despesa",descricao:`Aplicação: ${i.descricao}`,valor:i.valorInvestido,categoria:"Aplicação",data:i.data,bancoId:contaId});}
       novos.push(i);
     }else{
@@ -151,4 +151,16 @@ export function montarAjustes(itens,d,{contaId=null,debitar=false,novoId,valorDe
   const de=id=>d.investimentos.find(i=>i.id===id);
   return{faz:{tira,muda:[...muda.values()],novos,tx,tiraTx},
     volta:{tira:novos.map(i=>i.id),muda:[...muda.keys()].map(de),novos:tira.map(de),tx:d.transacoes.filter(t=>tiraTx.includes(t.id)),tiraTx:tx.map(t=>t.id)}};
+}
+
+// Tudo que a tela e o aviso precisam, numa conta só. `fora` = ids do banco que o
+// usuário resgatou ou apagou no app: o banco ainda os mostra por alguns dias.
+export function analisarBanco(bancos,ativos,{contas=[],fora=[],agora=Date.now()}={}){
+  const comErro=bancos.filter(b=>!b.ok),cmp=compararRF(ativos,bancos.flatMap(b=>b.investimentos)),votos={};
+  for(const x of cmp.pares)if(x.app.bancoId)votos[x.app.bancoId]=(votos[x.app.bancoId]||0)+1;
+  const contaId=Object.keys(votos).sort((a,b)=>votos[b]-votos[a])[0],conta=(contas||[]).find(c=>c.id===contaId)||null;
+  const datas=bancos.map(b=>Date.parse(b.atualizado||"")).filter(ehNum),velho=datas.length?Math.min(...datas):null;
+  return{cmp,comErro,conta,plano:planoBanco(cmp,{contaId:conta?.id||null,incompleto:comErro.length>0,fora}),
+    escondidos:cmp.soBanco.filter(b=>fora.includes(b.id)),
+    paradoDesde:velho!==null&&agora-velho>5*864e5?new Date(velho).toISOString():null};
 }
