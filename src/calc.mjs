@@ -1570,6 +1570,21 @@ export function calcValorAtualRFHistorico(inv,series,agora=new Date()){
 // lacuna com dado real do IBGE — nunca inventado.
 // Regra: o oficial SEMPRE tem prioridade. A prévia só entra nos meses em que
 // o oficial ainda não foi publicado.
+// ── Séries do Banco Central buscadas direto pelo navegador (31/12/2026) ──────
+// Desde dez/2026 o BCB responde 403 a pedidos vindos da rede da Cloudflare, onde
+// roda o Worker. A API é pública e aceita navegador; o Worker ficou só de reserva.
+export function urlSerieBCB(codigo,dataMin,hojeStr){
+  const br=s=>s.split("-").reverse().join("/");
+  // folga no começo: compra em fim de semana ou no meio do mês precisa do ponto anterior
+  const ini=codigo===12?addDias(dataMin,-10):dataMin.slice(0,8)+"01";
+  return`https://api.bcb.gov.br/dados/serie/bcdata.sgs.${codigo}/dados?formato=json&dataInicial=${br(ini)}&dataFinal=${br(hojeStr)}`;
+}
+// [{data:"dd/mm/aaaa",valor:"0.05"}] → [{data:"aaaa-mm-dd",valor:0.05}], em ordem. Ponto ruim é descartado.
+export function lerSerieBCB(json){
+  if(!Array.isArray(json))return[];
+  return json.map(p=>{const m=/^(\d{2})\/(\d{2})\/(\d{4})$/.exec(p?.data||""),v=p?.valor===""||p?.valor==null?NaN:Number(p.valor);return m&&Number.isFinite(v)?{data:`${m[3]}-${m[2]}-${m[1]}`,valor:v}:null;})
+    .filter(Boolean).sort((a,b)=>a.data.localeCompare(b.data));
+}
 export function mesclarIPCAcomPrevia(serieOficial,serieIPCA15){
   const oficial=(serieOficial||[]).filter(Boolean);
   const chavesOficiais=new Set(oficial.map(p=>p.data));

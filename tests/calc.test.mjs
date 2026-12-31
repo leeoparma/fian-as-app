@@ -6,7 +6,7 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {
-  CAT_INTERNAS,_ymdC,faturaDeCompra,vencimentoDe,faturaAbertaHoje,totalPagoFatura,calcFaturaPagamentos,faturasCartao,pagamentosSoltos,ligarAoCartao,
+  CAT_INTERNAS,_ymdC,faturaDeCompra,vencimentoDe,faturaAbertaHoje,totalPagoFatura,calcFaturaPagamentos,faturasCartao,pagamentosSoltos,ligarAoCartao,urlSerieBCB,lerSerieBCB,
   calcRFAnual,calcValorAtualRF,calcImpostoBR,calcImpostoAU,
   aporteMedio,totalProventoAgendado,diasAte,
   totaisTransacoes,periodosSuper,resumoSuper,resumoIncolink,resumoDividendos,pctDividendo,saldoSuper,totalSuper,converterEmSuper,desfazerSuper,saldoBanco,parcelaValor,parcelaData,
@@ -2979,4 +2979,19 @@ test("ligarAoCartao: cria a entrada no cartão na mesma data, quita a fatura e n
   assert.deepEqual(dep.filter(t=>t.bancoId==="mc"&&t.tipo==="receita").map(t=>[t.data,t.valor,t.descricao]).sort(),[["2026-12-01",1000,"Pagamento fatura ← CommBank"],["2026-12-15",1098.79,"Pagamento fatura ← CommBank"]]);
   assert.equal(new Set(dep.map(t=>t.id)).size,dep.length);
   assert.deepEqual(pagamentosSoltos([CC,MC],dep,"mc"),[]);
+});
+
+// ── Séries do BCB direto do navegador (31/12/2026) ───────────────────────────
+test("urlSerieBCB: CDI começa 10 dias antes; IPCA no dia 1 do mês; datas dd/mm/aaaa", ()=>{
+  assert.ok(urlSerieBCB(12,"2025-08-04","2026-12-31").endsWith("bcdata.sgs.12/dados?formato=json&dataInicial=25/07/2025&dataFinal=31/12/2026"));
+  assert.ok(urlSerieBCB(433,"2026-02-26","2026-12-31").includes("sgs.433/dados?formato=json&dataInicial=01/02/2026&"));
+});
+test("lerSerieBCB: converte, ordena, mantém zero e descarta ponto ruim e resposta de erro", ()=>{
+  assert.deepEqual(lerSerieBCB([{data:"02/01/2026",valor:"0.05"},{data:"01/01/2026",valor:"0"},{data:"x",valor:"1"},{data:"03/01/2026",valor:""},{data:"04/01/2026",valor:"abc"},null]),[{data:"2026-01-01",valor:0},{data:"2026-01-02",valor:0.05}]);
+  assert.deepEqual(lerSerieBCB({error:"403"}),[]);assert.deepEqual(lerSerieBCB(null),[]);
+});
+test("série com folga: CDB comprado no sábado usa a série real, sem render os dias anteriores", ()=>{
+  const CDI=lerSerieBCB([{data:"08/01/2026",valor:"5"},{data:"09/01/2026",valor:"5"},{data:"12/01/2026",valor:"0.1"},{data:"13/01/2026",valor:"0.1"}]);
+  const r=calcValorAtualRFHistorico({tipo:"Renda Fixa",valorInvestido:1000,data:"2026-01-10",indice:"CDI",rfTipo:"pct",pctIndice:100},{CDI},new Date("2026-01-13T12:00:00"));
+  assert.equal(r.fonte,"historico");assert.equal(Math.round(r.valor*100),100200);
 });

@@ -471,3 +471,8 @@ Caso real (10/08/2026): a trava anti-base64 foi commitada em `89b1499` e reporta
 - A resposta não leva CPF, titular nem número de conta. Pluggy: `amount` = bruto, `balance` = líquido; comparar com o bruto, que é o que o app calcula. IPCA+x vem `rate` 100 + `fixedAnnualRate` x.
 - `compararRF` (src/banco.mjs): taxa ou vencimento diferente nunca casa; taxa igual sozinha não basta. O que não casa aparece nas listas "Só no banco" / "Só no app".
 - Chave pública do Supabase agora mora em `src/supaPublico.mjs` (App e função usam a mesma).
+## CDI e IPCA direto do Banco Central — 31/12/2026
+
+- **O BCB responde 403 a tudo que sai da Cloudflare desde o começo de dez/2026** (medido em 31/12: Worker 403 nas séries 12, 433 e 7478; direto, 200). O app caía em silêncio na fórmula fixa ("≈ taxa fixa aproximada"). Agora o navegador busca direto (`urlSerieBCB`/`lerSerieBCB`; a API manda CORS `*`) e o Worker é só reserva.
+- Prova com dado real do C6 (31/12), CDB de 2.409,00 desde 06/08/2025 a 101,5% do CDI: fórmula 2.908,03 · série real 2.914,55 · banco 2.913,04. A sobra de 1,51 é um dia de CDI: o dado do banco é da véspera.
+- Cache de 12h só grava se CDI **e** IPCA vieram.

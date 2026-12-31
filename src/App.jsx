@@ -3,7 +3,7 @@ import { useState, useEffect, useMemo, useRef, useCallback, Component } from "re
 import {
   CAT_INTERNAS, INDICES_RATE,
   _clampDia, _ymdC, _ddmm,
-  calcRFAnual, calcValorAtualRF, calcValorAtualRFHistorico, mesclarIPCAcomPrevia, calcImpostoBR, calcImpostoAU,
+  calcRFAnual, calcValorAtualRF, calcValorAtualRFHistorico, mesclarIPCAcomPrevia, urlSerieBCB, lerSerieBCB, calcImpostoBR, calcImpostoAU,
   aporteMedio, totalProventoAgendado, diasAte,
   totaisTransacoes, totalSuper, resumoSuper, resumoIncolink, resumoDividendos, converterEmSuper, desfazerSuper, saldoBanco as saldoBancoCalc, parcelaValor, parcelaData,
   calcSaldos as calcSaldosPure, calcDividas as calcDividasPure, totaisPorPessoa as totaisPorPessoaPure,
@@ -2651,19 +2651,16 @@ function InvestimentosTab({data,setData,currency,profileId,userId}){
         // IPCA oficial (433) + IPCA-15 (7478, prévia do IBGE) — a prévia só
         // preenche o mês corrente, que ainda não tem número oficial publicado
         // (o IPCA sai só ~dia 10 do mês seguinte). Oficial sempre vence.
-        const [rCDI,rIPCA,rIPCA15]=await Promise.all([
-          fetch(`${WORKER}/bcb-serie?codigo=12&inicio=${inicioParam}`),
-          fetch(`${WORKER}/bcb-serie?codigo=433&inicio=${inicioParam}`),
-          fetch(`${WORKER}/bcb-serie?codigo=7478&inicio=${inicioParam}`),
-        ]);
-        const CDI=rCDI.ok?await rCDI.json():[];
-        const IPCAOficial=rIPCA.ok?await rIPCA.json():[];
-        const IPCA15=rIPCA15.ok?await rIPCA15.json():[];
+        const pega=async c=>{
+          try{const r=await fetch(urlSerieBCB(c,dataMin,hojeLocal()));const l=r.ok?lerSerieBCB(await r.json()):[];if(l.length)return l;}catch{}
+          try{const r=await fetch(`${WORKER}/bcb-serie?codigo=${c}&inicio=${inicioParam}`);const l=r.ok?await r.json():[];return Array.isArray(l)?l:[];}catch{return[];}
+        };
+        const [CDI,IPCAOficial,IPCA15]=await Promise.all([pega(12),pega(433),pega(7478)]);
         const IPCA=mesclarIPCAcomPrevia(IPCAOficial,IPCA15); // testado em calc.mjs
-        if(!Array.isArray(CDI)||(!CDI.length&&!IPCA.length))return;
+        if(!CDI.length&&!IPCA.length)return;
         const series={CDI,Selic:CDI,IPCA}; // CDI e Selic andam colados; usar CDI como proxy é honesto (diferença é centavos)
         setSeriesBCB(series);
-        try{localStorage.setItem("bcb_series",JSON.stringify({series,ts:Date.now(),dataMin}));}catch{}
+        if(CDI.length&&IPCA.length)try{localStorage.setItem("bcb_series",JSON.stringify({series,ts:Date.now(),dataMin}));}catch{}
       }catch{} // falha silenciosa de propósito: fórmula fixa assume automaticamente
     })();
   },[data.investimentos]);
