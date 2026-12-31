@@ -1874,7 +1874,7 @@ function BensCard({data,setData,currency}){
 }
 function BancosTab({data,setData,currency}){
   const [modal,setModal]=useState(false);const [form,setForm]=useState({});
-  const [transf,setTransf]=useState({de:"",para:"",valor:""});const [extratoBanco,setExtratoBanco]=useState(null);
+  const [transf,setTransf]=useState({de:"",para:"",valor:"",data:""});const [extratoBanco,setExtratoBanco]=useState(null);
   const [buscaExt,setBuscaExt]=useState("");
   const nVinc=form.editId?{t:data.transacoes.filter(t=>t.bancoId===form.editId).length,r:(data.recorrencias||[]).filter(r=>r.bancoId===form.editId).length}:{t:0,r:0};
   function saveBanco(){
@@ -1885,7 +1885,7 @@ function BancosTab({data,setData,currency}){
       setExtratoBanco(null);setModal(false);setForm({});return;
     }
     const clampDia=v=>{const n=parseInt(v,10);return n>=1&&n<=31?n:null;};const b={id:form.editId||uid(),nome:form.nome||"Banco",saldoInicial:parseFloat(form.saldoInicial)||0,limite:parseFloat(form.limite)||0,tipo:form.tipo||"corrente",diaFecha:clampDia(form.diaFecha),diaVence:clampDia(form.diaVence)};setData(d=>({...d,bancos:form.editId?d.bancos.map(x=>x.id===form.editId?b:x):[...d.bancos,b]}));setModal(false);setForm({});}
-  function doTransf(){const v=parseFloat(transf.valor);if(!v||!transf.de||!transf.para||transf.de===transf.para)return;const dt=hojeLocal();setData(d=>({...d,transacoes:[...d.transacoes,{id:uid(),tipo:"despesa",descricao:`Transf. → ${d.bancos.find(b=>b.id===transf.para)?.nome}`,valor:v,categoria:"Transferência",data:dt,bancoId:transf.de},{id:uid(),tipo:"receita",descricao:`Transf. ← ${d.bancos.find(b=>b.id===transf.de)?.nome}`,valor:v,categoria:"Transferência",data:dt,bancoId:transf.para}]}));setTransf({de:"",para:"",valor:""});}
+  function doTransf(){const v=parseFloat(transf.valor);if(!(v>0)||!transf.de||!transf.para||transf.de===transf.para){alert("Escolha duas contas diferentes e um valor maior que zero.");return;}const dt=transf.data||hojeLocal();setData(d=>({...d,transacoes:[...d.transacoes,{id:uid(),tipo:"despesa",descricao:`Transf. → ${d.bancos.find(b=>b.id===transf.para)?.nome}`,valor:v,categoria:"Transferência",data:dt,bancoId:transf.de},{id:uid(),tipo:"receita",descricao:`Transf. ← ${d.bancos.find(b=>b.id===transf.de)?.nome}`,valor:v,categoria:"Transferência",data:dt,bancoId:transf.para}]}));setTransf({de:"",para:"",valor:"",data:""});}
   function sc(b){const txs=data.transacoes.filter(t=>t.bancoId===b.id);return(b.saldoInicial||0)+txs.filter(t=>t.tipo==="receita").reduce((a,x)=>a+x.valor,0)-txs.filter(t=>t.tipo==="despesa").reduce((a,x)=>a+x.valor,0);}
   const totalC=data.bancos.reduce((a,b)=>a+sc(b),0);
   const totalI=data.bancos.reduce((a,b)=>a+soAtivos(data.investimentos).filter(i=>i.bancoId===b.id).reduce((x,y)=>x+valorMercado(y),0),0);
@@ -1932,7 +1932,10 @@ function BancosTab({data,setData,currency}){
         <label style={{fontSize:12,color:D.text3}}>De<select value={transf.de} onChange={e=>setTransf(f=>({...f,de:e.target.value}))} style={{marginTop:4}}><option value="">Selecione...</option>{data.bancos.map(b=><option key={b.id} value={b.id}>{b.nome}</option>)}</select></label>
         <label style={{fontSize:12,color:D.text3}}>Para<select value={transf.para} onChange={e=>setTransf(f=>({...f,para:e.target.value}))} style={{marginTop:4}}><option value="">Selecione...</option>{data.bancos.map(b=><option key={b.id} value={b.id}>{b.nome}</option>)}</select></label>
       </div>
-      <label style={{fontSize:12,color:D.text3,display:"block",marginBottom:8}}>Valor<input type="number" value={transf.valor} onChange={e=>setTransf(f=>({...f,valor:e.target.value}))} style={{marginTop:4}}/></label>
+      <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:8,marginBottom:8}}>
+        <label style={{fontSize:12,color:D.text3}}>Valor<input type="number" value={transf.valor} onChange={e=>setTransf(f=>({...f,valor:e.target.value}))} style={{marginTop:4}}/></label>
+        <label style={{fontSize:12,color:D.text3}}>Data<input type="date" value={transf.data||hojeLocal()} onChange={e=>setTransf(f=>({...f,data:e.target.value}))} style={{marginTop:4}}/></label>
+      </div>
       <Btn onClick={doTransf} color={D.blue}>Transferir</Btn>
     </Card>}
     {modal&&<Modal title={form.editId?"Editar banco":"Novo banco"} onClose={()=>setModal(false)}>

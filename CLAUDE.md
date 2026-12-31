@@ -456,3 +456,4 @@ Caso real (10/08/2026): a trava anti-base64 foi commitada em `89b1499` e reporta
 - **Toda `receita` no cartão abate a fatura** (`totalPagoFatura`), qualquer categoria. Antes só valia "Pagamento de fatura": a transferência feita na aba Bancos baixava o "Usado" e deixava a fatura aberta. `faturasCartao` (calc.mjs) é a conta da aba Cartão e bate com `preverSaldo` (há teste); saldo inicial entra nas duas.
 - Card "Já paguei e a fatura continua aberta" (`ConferirCartao`): `pagamentosSoltos` só SUGERE saídas sem entrada no cartão; `ligarAoCartao` age no que o usuário marcou (as duas pontas com o mesmo `pagamentoFaturaId`). "Visa" sozinho nunca é tratado como cartão: no perfil do Leo é a categoria do visto.
 - Acerto pelo saldo do banco só no sentido "o app cobra a mais" (receita no cartão, categoria interna). Se o banco cobra mais, faltam compras: o app avisa e não lança nada.
+- Transferência da aba Bancos tem campo de data (vazio = hoje, calculado na hora de lançar).
