@@ -413,3 +413,10 @@ Caso real (10/08/2026): a trava anti-base64 foi commitada em `89b1499` e reporta
 - `perfil.ancoraCiclo` (uma data em que o pagamento caiu) dá o dia da semana e a fase da quinzena; uma só por perfil. No AU do Leo: quarta, então o ciclo é quarta a terça e o overtime de sexta (em dinheiro) cai no mesmo ciclo.
 - `cicloDe` e `orcamentoNoCiclo` (calc.mjs). O "por dia" inclui hoje e desconta as recorrentes da categoria que ainda vencem no ciclo (`datasAVencer`, a mesma da previsão).
 - Mês diferente do atual no seletor: não há ciclo; o limite é convertido por `salarioMensal` e comparado ao gasto do mês. O total "Orçado" também é convertido.
+
+## Regras de categoria na importação — 31/12/2026
+
+- `perfil.regrasImportacao[]` = `{id,tipo,texto,categoria,bancoId|null}`. `bancoId` é **condição** (só vale no extrato daquela conta), nunca destino.
+- Tudo em `src/extrato.mjs`: `regraCasa` (sem acento, começo de palavra; até 3 letras exige palavra inteira), `acharRegra` (texto mais longo vence, depois a que tem conta), `salvarRegra` (mesmo texto+tipo+conta atualiza), `categorizarItens`.
+- **Ordem:** escolha à mão (`manual`) → regra → histórico aprendido → palavras conhecidas → "Outros". `categorizarItens` roda dentro de `marcarImport`, então trocar a conta ou inverter o sinal recalcula tudo, menos o `manual`.
+- Regra **não** altera lançamento antigo, **não** desmarca nem marca repetido e **não** aceita categoria interna (transferência exige as duas pontas).

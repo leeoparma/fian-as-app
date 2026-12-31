@@ -2,7 +2,7 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import {parseOFX,parseCSV,parsePDF,montarLinhas,limparEstabelecimento,lerValor,lerData,decodificar,conciliar,criarCategorizador,criarApelidos,casarRecorrencias,sugerirBanco,acharIgual,aplicarImportacao} from "../src/extrato.mjs";
+import {parseOFX,parseCSV,parsePDF,montarLinhas,limparEstabelecimento,lerValor,lerData,decodificar,conciliar,criarCategorizador,regraCasa,acharRegra,salvarRegra,categorizarItens,textoDeRegra,criarApelidos,casarRecorrencias,sugerirBanco,acharIgual,aplicarImportacao} from "../src/extrato.mjs";
 import {pendentesRecorrencia} from "../src/calc.mjs";
 const FX=JSON.parse(fs.readFileSync(new URL("./fixtures/extratos.json",import.meta.url)));
 const pdf=(n,ordem="dmy")=>parsePDF(FX[n].map(p=>montarLinhas(p.map(([s,x,y,w,h])=>({s,x,y,w,h})))),{ordem,hoje:new Date(2026,11,28)});
@@ -156,4 +156,57 @@ test("extrato antes do lançamento: a linha vira a recorrente do mês, uma só v
   const out=aplicarImportacao({au:{transacoes:[],bancos:[{id:"b1"}]}},"au","b1",[r[0]],{uid:()=>"n"});
   assert.equal(out.all.au.transacoes[0].recorrenciaId,"R1");
   assert.deepEqual(pendentesRecorrencia(luz,out.all.au.transacoes,"2026-12-28"),[]);
+});
+
+// ── regras do usuário na importação (31/12/2026) ─────────────────────────────
+const rg=(texto,categoria,o)=>({id:texto+categoria,tipo:"despesa",texto,categoria,bancoId:null,...o});
+const ln=(descricaoOrig,o)=>({tipo:"despesa",descricao:limparEstabelecimento(descricaoOrig),descricaoOrig,valor:10,data:"2026-12-10",...o});
+test("regra ignora maiúsculas, acentos e pontuação, e casa no começo de palavra",()=>{
+  assert.ok(regraCasa(rg("padária são joão","X"),ln("PADARIA SAO JOAO 0042")));
+  assert.ok(regraCasa(rg("mcdonalds","X"),ln("McDonald's Campsie")));
+  assert.ok(regraCasa(rg("Woolworths Campsie","X"),ln("WOOLWORTHS 1234567 CAMPSIE AU")),"casa no nome limpo, sem o número do meio");
+  assert.ok(regraCasa(rg("xx1234","X"),ln("Transfer to xx1234 CommBank app")),"casa no texto original");
+  assert.ok(!regraCasa(rg("coles","X"),ln("CHOCOLESSON SYDNEY")));
+  assert.ok(!regraCasa(rg("bp","X"),ln("BPAY TELSTRA")));assert.ok(regraCasa(rg("bp","X"),ln("BP CAMPSIE")));
+  assert.ok(!regraCasa(rg("","X"),ln("BP CAMPSIE")));assert.ok(!regraCasa(rg(" - ","X"),ln("BP - CAMPSIE")));
+  assert.ok(!regraCasa(rg("e","X"),ln("CAFE E PAO")),"uma letra só é ampla demais");
+});
+test("regra vale só para o mesmo tipo e, se tiver conta, só nela",()=>{
+  assert.ok(!regraCasa(rg("coles","X"),ln("COLES 12",{tipo:"receita"})));
+  assert.ok(!regraCasa(rg("coles","X",{bancoId:"b1"}),ln("COLES 12"),"b2"));
+  assert.ok(regraCasa(rg("coles","X",{bancoId:"b1"}),ln("COLES 12"),"b1"));
+});
+test("a regra mais específica vence, em qualquer ordem; categoria apagada não vale",()=>{
+  const a=rg("uber","Transporte"),b=rg("uber eats","Alimentação"),it=ln("UBER EATS SYDNEY");
+  assert.equal(acharRegra([a,b],it).categoria,"Alimentação");assert.equal(acharRegra([b,a],it).categoria,"Alimentação");
+  const c=rg("uber eats","Lazer",{bancoId:"b1"});
+  assert.equal(acharRegra([c,b],it,"b1").categoria,"Lazer");assert.equal(acharRegra([c,b],it,"b2").categoria,"Alimentação");
+  assert.equal(acharRegra([a,b],it,null,["Transporte"]).categoria,"Transporte");
+  assert.equal(acharRegra([],it),null);assert.equal(acharRegra(undefined,it),null);
+});
+test("ordem: regra, depois histórico, depois padrão; escolha manual e transferência não mudam",()=>{
+  const op={transacoes:[{data:"2026-11-01",tipo:"despesa",descricao:"Bunnings Ashfield",categoria:"Lazer"}],catD:["Lazer","Moradia","Outros"],catR:["Salário"]};
+  const f=(it,regras)=>categorizarItens([it],{...op,regras})[0],b=ln("BUNNINGS ASHFIELD");
+  let r=f(b,[]);assert.equal(r.categoria,"Lazer");assert.equal(r.regraId,null);
+  r=f(b,[rg("bunnings","Moradia")]);assert.equal(r.categoria,"Moradia");assert.equal(r.regraId,"bunningsMoradia");assert.equal(r.autoCat,true);
+  r=f(ln("QWERTY PTY"),[]);assert.equal(r.categoria,"Outros");assert.equal(r.autoCat,false);
+  r=f({...b,manual:true,categoria:"Outros"},[rg("bunnings","Moradia")]);assert.equal(r.categoria,"Outros");
+  r=f({...b,mov:{alvo:"b:x"},categoria:"Outros"},[rg("bunnings","Moradia")]);assert.equal(r.categoria,"Outros");
+});
+test("salvar regra repetida atualiza; editar para um texto que já existe não duplica",()=>{
+  const a=rg("coles","Alimentação"),b=rg("aldi","Alimentação");
+  let l=salvarRegra([a,b],{...rg("COLES","Moradia"),id:"novo"});
+  assert.deepEqual(l.map(x=>[x.id,x.categoria]),[[a.id,"Moradia"],[b.id,"Alimentação"]]);
+  assert.equal(salvarRegra([a],{...a,id:"n",bancoId:"b1"}).length,2);
+  l=salvarRegra([a,b],{...b,texto:"Coles"});assert.equal(l.length,1);assert.equal(l[0].id,b.id);
+  assert.equal(salvarRegra(undefined,a).length,1);
+});
+test("texto sugerido é o começo do nome, sem número",()=>{
+  assert.equal(textoDeRegra(ln("WOOLWORTHS 1234 CAMPSIE AU")),"woolworths");
+  assert.equal(textoDeRegra(ln("BP Connect Ashfield")),"bp connect");
+});
+test("regra só categoriza: repetido continua desmarcado como repetido",()=>{
+  const ja=[{id:"1",data:"2026-12-10",tipo:"despesa",valor:10,descricao:"Coles",categoria:"Outros",bancoId:"b1"}];
+  const [r]=conciliar(categorizarItens([ln("COLES 0912")],{transacoes:ja,regras:[rg("coles","Alimentação")],bancoId:"b1",catD:["Alimentação","Outros"]}),ja,"b1");
+  assert.equal(r.nivel,"certa");
 });

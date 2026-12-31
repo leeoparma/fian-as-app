@@ -377,6 +377,44 @@ export function criarCategorizador(transacoes,{ignorar=[]}={}){
     return null;
   };
 }
+// ── Regras do usuário: "contém X → categoria Y" (31/12/2026) ─────────────────
+// regra = {id,tipo,texto,categoria,bancoId|null}. `bancoId` é CONDIÇÃO (só vale
+// nos extratos dessa conta), nunca destino. Regra vence o histórico aprendido.
+const txtRegra=s=>semAcento(s).toLowerCase().replace(/['’`]/g,"").replace(/[^a-z0-9]+/g," ").trim();
+export function regraCasa(r,it,bancoId){
+  const n=txtRegra(r?.texto);
+  if(n.length<2||r.tipo!==it.tipo||(r.bancoId&&r.bancoId!==bancoId))return false;
+  // começo de palavra: "coles" não casa com "chocolesson". Até 3 letras, palavra inteira: "bp" não casa com "bpay"
+  const acha=" "+n+(n.length<=3?" ":"");
+  return [it.descricaoOrig,it.descricaoOrig&&limparEstabelecimento(it.descricaoOrig),it.descricao].some(x=>x&&(" "+txtRegra(x)+" ").includes(acha));
+}
+// A mais específica vence: texto mais longo, depois a que tem conta, depois a mais nova.
+export function acharRegra(regras,it,bancoId,validas){
+  let m=null;const peso=r=>txtRegra(r.texto).length*2+(r.bancoId?1:0);
+  for(const r of regras||[])if(regraCasa(r,it,bancoId)&&(!validas||validas.includes(r.categoria))&&(!m||peso(r)>=peso(m)))m=r;
+  return m;
+}
+// Mesmo texto, tipo e conta = a mesma regra: atualiza em vez de criar outra.
+export function salvarRegra(lista,nova){
+  const igual=r=>r.id===nova.id||(txtRegra(r.texto)===txtRegra(nova.texto)&&r.tipo===nova.tipo&&(r.bancoId||null)===(nova.bancoId||null));
+  const alvo=(lista||[]).find(r=>r.id===nova.id)||(lista||[]).find(igual);
+  return alvo?lista.filter(r=>r===alvo||!igual(r)).map(r=>r===alvo?{...nova,id:alvo.id}:r):[...(lista||[]),nova];
+}
+// Categoria de cada linha: regra → histórico → palavras conhecidas → padrão.
+// Não mexe no que você escolheu à mão (`manual`) nem em transferência (`mov`).
+export function categorizarItens(itens,{transacoes,regras,bancoId,catD=[],catR=[],ignorar=[]}){
+  const cat=criarCategorizador(transacoes,{ignorar}),padrao=l=>l.includes("Outros")?"Outros":l[0];
+  return itens.map(it=>{
+    if(it.manual||it.mov)return it;
+    const l=it.tipo==="receita"?catR:catD,r=acharRegra(regras,it,bancoId,l),c=r?r.categoria:cat(it,l);
+    return {...it,categoria:c||padrao(l),autoCat:!!c,regraId:r?r.id:null};
+  });
+}
+// Sugestão de texto a partir da linha: o começo do nome, sem números.
+export function textoDeRegra(it){
+  const w=txtRegra(limparEstabelecimento(it.descricaoOrig||it.descricao)).split(" ").filter(x=>!/\d/.test(x));
+  return w.length>1&&w[0].length<5?w.slice(0,2).join(" "):w[0]||"";
+}
 // Linha genérica ("Transfer to ...", "PIX enviado") serve a várias pessoas e
 // contas: aprender um nome por ela renomearia tudo, então não ensina nada.
 const generico=k=>/\b(transfer|transferencia|pix|ted|doc|payment|pagamento|bpay|direct|osko|deposit|deposito|withdrawal|saque)\b/.test(k);

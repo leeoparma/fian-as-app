@@ -21,7 +21,7 @@ calcValorLiquidoRF,
 grahamDefensivo, numeroGraham, precoTetoBazin, checklistBuyAndHold, CHECKLIST_PADRAO, cagrLucro,
 filtraFii, FII_PADRAO, serieRendimentosFii, resumoRendimentosFii, serieRecortada, coberturaFfoFii,
 } from "./calc.mjs";
-import {decodificar,parseOFX,parseCSV,parsePDF,montarLinhas,criarCategorizador,criarApelidos,casarRecorrencias,sugerirBanco,conciliar,acharIgual,aplicarImportacao,acharOutraPonta} from "./extrato.mjs";
+import {decodificar,parseOFX,parseCSV,parsePDF,montarLinhas,criarApelidos,casarRecorrencias,acharRegra,regraCasa,salvarRegra,categorizarItens,textoDeRegra,sugerirBanco,conciliar,acharIgual,aplicarImportacao,acharOutraPonta} from "./extrato.mjs";
 import {criarSync,mesclar3} from "./sync.mjs";
 import pdfUrl from "pdfjs-dist/legacy/build/pdf.min.mjs?url";
 import pdfWorkerUrl from "pdfjs-dist/legacy/build/pdf.worker.min.mjs?url";
@@ -371,7 +371,7 @@ const mesKeyAtual=mesKeyDe(ANO_ATUAL,MES_ATUAL);
 // anterior (-1 = dez passado). Sem isto, em 1º/jan todo o ano anterior sumia da tela.
 const MESES_OPC=Array.from({length:24},(_,k)=>k-12);
 const rotuloMes=(i,curto)=>{const m=MESES[((i%12)+12)%12];return `${curto?m.slice(0,3):m} ${ANO_ATUAL+Math.floor(i/12)}`;};
-const EMPTY={transacoes:[],faturas:[],investimentos:[],metas:[],bancos:[],supers:[],orcamentos:[],ancoraCiclo:null,recorrencias:[],dividendos:[],proventosAgendados:[],watchlist:[],alertas:[],historico:[],aporteMensal:0,salario:null,catD:[...CAT_D_DEF],catR:[...CAT_R_DEF]};
+const EMPTY={transacoes:[],faturas:[],investimentos:[],metas:[],bancos:[],supers:[],orcamentos:[],ancoraCiclo:null,regrasImportacao:[],recorrencias:[],dividendos:[],proventosAgendados:[],watchlist:[],alertas:[],historico:[],aporteMensal:0,salario:null,catD:[...CAT_D_DEF],catR:[...CAT_R_DEF]};
 const EMPTY_ALL={br:{...EMPTY},au:{...EMPTY}};
 const lsGet=k=>{try{const v=localStorage.getItem(k);return v?JSON.parse(v):null;}catch{return null;}};
 const lsSet=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v));}catch{}};
@@ -1785,8 +1785,43 @@ function BancosTab({data,setData,currency}){
   </div>;
 }
 
+// ── Regras de categoria da importação ──
+function FormRegra({ini,transacoes,itens,banco,bancos,catD,catR,onSalvar,onCancelar,fixoTipo=true}){
+  const [f,setF]=useState({bancoId:null,...ini});const poe=x=>setF(a=>({...a,...x}));
+  const cats=ordCat(f.tipo==="receita"?catR:catD).filter(c=>!CAT_INTERNAS.includes(c)),cat=cats.includes(f.categoria)?f.categoria:"";
+  const r={...f,texto:String(f.texto||"").trim()},lb={fontSize:12,color:D.text3,display:"block"};
+  const aqui=itens?itens.filter(x=>regraCasa(r,x,banco)):null;
+  const antigos=transacoes.filter(t=>!t.transfId&&regraCasa(r,{...t,descricaoOrig:t.origem},t.bancoId)),nomes=[...new Set([...(aqui||[]),...antigos].map(x=>x.descricao))];
+  const total=(aqui?.length||0)+antigos.length;
+  return <div style={{display:"flex",flexDirection:"column",gap:8,background:D.bg3,border:`1px solid ${D.border2}`,borderRadius:8,padding:10}}>
+    {!fixoTipo&&<label style={lb}>Tipo<select value={f.tipo} onChange={e=>poe({tipo:e.target.value,categoria:""})} style={{marginTop:4}}><option value="despesa">Despesa</option><option value="receita">Receita</option></select></label>}
+    <label style={lb}>Quando o extrato tiver<input value={f.texto} onChange={e=>poe({texto:e.target.value})} placeholder="ex: woolworths" autoCapitalize="none" autoCorrect="off" style={{marginTop:4}}/></label>
+    <label style={lb}>Usar a categoria<select value={cat} onChange={e=>poe({categoria:e.target.value})} style={{marginTop:4}}><option value="" disabled>Selecione...</option>{cats.map(c=><option key={c}>{c}</option>)}</select></label>
+    {bancos.length>1&&<label style={lb}>Em qual conta<select value={f.bancoId||""} onChange={e=>poe({bancoId:e.target.value||null})} style={{marginTop:4}}><option value="">Qualquer conta</option>{bancos.map(b=><option key={b.id} value={b.id}>Só em {b.nome}</option>)}</select></label>}
+    {r.texto.length>=2&&<p style={{margin:0,fontSize:11,color:D.text2,lineHeight:1.5,overflowWrap:"anywhere"}}>{total?<>{aqui&&`Vale para ${aqui.length} linha${aqui.length!==1?"s":""} deste extrato. `}{antigos.length>0&&`${antigos.length} já lançado${antigos.length!==1?"s":""} também ${antigos.length!==1?"combinam":"combina"}, mas não ${antigos.length!==1?"mudam":"muda"}. `}Nomes: {nomes.slice(0,4).join(", ")}{nomes.length>4?` e mais ${nomes.length-4}`:""}.</>:"Nenhum lançamento combina com esse texto ainda."}</p>}
+    <div style={{display:"flex",gap:8,justifyContent:"flex-end"}}><Btn sm outline color={D.text3} onClick={onCancelar}>Cancelar</Btn><Btn sm color={D.green} disabled={r.texto.replace(/[^\p{L}\p{N}]/gu,"").length<2||!cat} onClick={()=>onSalvar({id:ini.id||uid(),tipo:r.tipo,texto:r.texto,categoria:cat,bancoId:r.bancoId||null})}>Salvar regra</Btn></div>
+  </div>;
+}
+function RegrasModal({regras,setData,transacoes,bancos,catD,catR,onClose}){
+  const [ed,setEd]=useState(null); // null | "nova" | id
+  const salvar=r=>{setData(d=>({...d,regrasImportacao:salvarRegra(d.regrasImportacao,r)}));setEd(null);};
+  const form=ini=><FormRegra ini={ini} fixoTipo={false} transacoes={transacoes} bancos={bancos} catD={catD} catR={catR} onSalvar={salvar} onCancelar={()=>setEd(null)}/>;
+  const bt={border:"none",background:"none",cursor:"pointer",fontSize:14,padding:6};
+  return <Modal title="🏷 Regras de categoria" onClose={onClose}>
+    <p style={{fontSize:12,color:D.text3,margin:0,lineHeight:1.5}}>Usadas ao importar extrato. Se duas combinarem, vale a de texto mais longo. O que já está lançado não muda.</p>
+    {!regras.length&&ed!=="nova"&&<p style={{fontSize:13,color:D.text2,margin:0}}>Nenhuma regra ainda. Crie aqui ou toque em “+ regra” ao revisar um extrato.</p>}
+    {regras.map(r=>ed===r.id?<div key={r.id}>{form(r)}</div>:<div key={r.id} style={{display:"flex",alignItems:"center",gap:6,background:D.bg3,border:`1px solid ${D.border}`,borderRadius:8,padding:"6px 10px"}}>
+      <div style={{flex:1,minWidth:0}}><p style={{margin:0,fontSize:13,color:D.text,overflowWrap:"anywhere"}}>“{r.texto}” → <b>{r.categoria}</b></p><p style={{margin:0,fontSize:11,color:(r.tipo==="receita"?catR:catD).includes(r.categoria)?D.text3:D.gold}}>{r.tipo==="receita"?"Receita":"Despesa"}{r.bancoId?`, só em ${bancos.find(b=>b.id===r.bancoId)?.nome||"conta apagada"}`:""}{(r.tipo==="receita"?catR:catD).includes(r.categoria)?"":". Essa categoria não existe mais: edite"}</p></div>
+      <button aria-label={"Editar regra "+r.texto} onClick={()=>setEd(r.id)} style={bt}>✏️</button>
+      <button aria-label={"Apagar regra "+r.texto} onClick={()=>{if(window.confirm(`Apagar a regra “${r.texto}”?`))setData(d=>({...d,regrasImportacao:(d.regrasImportacao||[]).filter(x=>x.id!==r.id)}));}} style={bt}>🗑</button>
+    </div>)}
+    {ed==="nova"?form({tipo:"despesa",texto:"",categoria:""}):<Btn outline onClick={()=>setEd("nova")}>+ Nova regra</Btn>}
+  </Modal>;
+}
+
 // ── Revisão da importação de extrato ──────────────────────────────────────────
-function RevisarImport({allData,profileId,itens,setItens,info,banco,bancos,catD,catR,currency,onBanco,onInverter,onClose,onConfirmar}){
+function RevisarImport({allData,profileId,itens,setItens,info,banco,bancos,catD,catR,currency,onBanco,onInverter,onClose,onConfirmar,regras,onRegra}){
+  const [regraEm,setRegraEm]=useState(null); // índice da linha com o formulário aberto
   const dBR=s=>String(s||"").split("-").reverse().join("/");
   const muda=(i,x)=>setItens(arr=>arr.map((it,k)=>k===i?{...it,...x}:it));
   const lista=itens.map((it,i)=>({it,i}));
@@ -1800,7 +1835,7 @@ function RevisarImport({allData,profileId,itens,setItens,info,banco,bancos,catD,
   // Mesmo valor, sentido oposto, em outra conta sua: quase sempre é transferência
   const sugestao=it=>{if(it.mov||!banco)return null;for(const b of outros){const t=acharOutraPonta(txsPerfil,{...it,bancoId:b.id});if(t)return {b,t};}return null;};
   const escolher=(i,it,v)=>{
-    if(!/^[bp]:/.test(v)){muda(i,{categoria:v,autoCat:true,mov:null});return;}
+    if(!/^[bp]:/.test(v)){muda(i,{categoria:v,autoCat:true,mov:null,manual:true,regraId:null});return;}
     const bs=v.startsWith("p:")?(allData[v.slice(2)]?.bancos||[]):[];
     muda(i,{mov:{alvo:v,...(v.startsWith("p:")?{banco:bs.length===1?bs[0].id:"",valor:"",taxa:""}:{})}});
   };
@@ -1849,7 +1884,10 @@ function RevisarImport({allData,profileId,itens,setItens,info,banco,bancos,catD,
             {outros.length>0&&<optgroup label="Transferência entre suas contas">{outros.map(b=><option key={b.id} value={"b:"+b.id}>{it.tipo==="despesa"?(b.tipo==="cartão"?"↔ Paguei a fatura: ":"↔ Foi para: "):"↔ Veio de: "}{b.nome}</option>)}</optgroup>}
             <optgroup label="Transferência entre países">{paises.map(p=><option key={p.id} value={"p:"+p.id}>{it.tipo==="despesa"?"💱 Enviei para: ":"💱 Recebi de: "}{p.label}</option>)}</optgroup>
           </select>
+          {!it.mov&&!it.regraId&&regraEm!==i&&<button aria-label={"Criar regra para "+it.descricao} onClick={()=>setRegraEm(i)} style={{border:`1px solid ${D.border2}`,background:"none",color:D.text2,borderRadius:6,padding:"5px 8px",fontSize:11,cursor:"pointer",flexShrink:0}}>+ regra</button>}
         </div>
+        {it.regraId&&!it.mov&&(()=>{const r=regras.find(x=>x.id===it.regraId);return r&&<p style={{margin:"4px 0 0 26px",fontSize:11,color:D.green}}>🏷 Pela regra “{r.texto}”</p>;})()}
+        {regraEm===i&&!it.mov&&<div style={{margin:"8px 0 0"}}><FormRegra key={it.tipo+it.categoria} ini={{tipo:it.tipo,texto:textoDeRegra(it),categoria:it.categoria}} transacoes={txsPerfil} itens={novos.filter(x=>!x.it.mov&&(x.i===i||!x.it.manual)).map(x=>x.it)} banco={banco} bancos={bancos} catD={catD} catR={catR} onCancelar={()=>setRegraEm(null)} onSalvar={r=>{onRegra(r,i);setRegraEm(null);}}/></div>}
         {it.mov?.alvo.startsWith("p:")&&(()=>{const p=PROFILES.find(x=>x.id===it.mov.alvo.slice(2)),bs=allData[p.id]?.bancos||[],sai=it.tipo==="despesa",cp={fontSize:11,color:D.text3,minWidth:0};
           return <div style={{margin:"6px 0 0 26px"}}>
             <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:8}}>
@@ -1884,6 +1922,7 @@ function LancamentosTab({recAuto,ligarRecAuto,allData,editarTudo,data,setData,cu
   const [modal,setModal]=useState(null);const [form,setForm]=useState({});
   const [showNF,setShowNF]=useState(false);const [showExtratoNF,setShowExtratoNF]=useState(false);
   const [newCatD,setNewCatD]=useState("");const [newCatR,setNewCatR]=useState("");
+  const [modalRegras,setModalRegras]=useState(false);
   const [modalOrc,setModalOrc]=useState(false);const [orcForm,setOrcForm]=useState({});
   const [modalRec,setModalRec]=useState(false);const [recForm,setRecForm]=useState({});
   const [recAberto,setRecAberto]=useState(false);
@@ -2025,29 +2064,37 @@ ${paginas}
       const cabec=texto.slice(0,2500)+" "+file.name;
       const doTipo=data.bancos.filter(b=>(b.tipo==="cartão")===!!info.fatura);
       const banco=sugerirBanco(cabec,doTipo.length?doTipo:data.bancos);
-      const cat=criarCategorizador(data.transacoes,{ignorar:CAT_INTERNAS});
       const apelido=criarApelidos(data.transacoes);
-      const itens=txs.map(t=>{const c=cat(t,t.tipo==="receita"?catR:catD),nome=apelido(t);return {...t,...(nome?{descricao:nome}:{}),categoria:c||catPadrao(t.tipo),autoCat:!!c};});
+      const itens=txs.map(t=>{const nome=apelido(t);return {...t,...(nome?{descricao:nome}:{})};});
       setImpInfo({arquivo:file.name,pdf:ehPDF,conf:info.conf||null,fatura:!!info.fatura,ignoradas:info.ignoradas||[]});
       setImpBanco(banco);setImpItens(marcarImport(itens,banco));
     }catch(err){
       if(err?.message!=="cancelado"){console.error("[extrato]",err);alert("Não consegui ler este arquivo ("+(err?.message||err)+").");}
     }finally{setImpLendo(false);}
   }
-  const catPadrao=tipo=>{const l=tipo==="receita"?catR:catD;return l.includes("Outros")?"Outros":l[0];};
   // Repetido (certo ou provável) entra DESMARCADO; igual em outra conta é só aviso.
   // `antes` = preserva a escolha manual de quem não mudou de situação.
-  function marcarImport(itens,banco,antes){
+  function marcarImport(lista,banco,antes){
+    const itens=categorizarItens(lista,{transacoes:data.transacoes,regras:data.regrasImportacao,bancoId:banco,catD,catR,ignorar:CAT_INTERNAS});
     return casarRecorrencias(conciliar(itens,data.transacoes,banco),data.recorrencias,data.transacoes,banco).map((n,i)=>({...n,ajustar:false,
       incluir:antes&&antes[i].nivel===n.nivel?antes[i].incluir:!(n.nivel==="certa"||n.nivel==="provavel")}));
   }
   function inverterTipo(quais){ // Set de índices, ou null = todos
     setImpItens(arr=>marcarImport(arr.map((x,i)=>{
       if(quais&&!quais.has(i))return x;
-      const tipo=x.tipo==="receita"?"despesa":"receita";
-      const c=criarCategorizador(data.transacoes,{ignorar:CAT_INTERNAS})({...x,tipo},tipo==="receita"?catR:catD);
-      return {...x,tipo,categoria:c||catPadrao(tipo),autoCat:!!c,sinalIncerto:false};
+      // a categoria escolhida era do outro tipo: volta a ser automática
+      return {...x,tipo:x.tipo==="receita"?"despesa":"receita",manual:false,sinalIncerto:false};
     }),impBanco,arr));
+  }
+  // Regra criada na revisão: vale já para esta importação (menos o que foi escolhido à mão em outra linha)
+  function regraNaRevisao(r,i){
+    setData(d=>({...d,regrasImportacao:salvarRegra(d.regrasImportacao,r)}));
+    const todas=salvarRegra(data.regrasImportacao,r);
+    setImpItens(arr=>arr.map((x,k)=>{
+      if(x.mov||(x.manual&&k!==i))return x;
+      const g=acharRegra(todas,x,impBanco,x.tipo==="receita"?catR:catD);
+      return g?{...x,categoria:g.categoria,autoCat:true,regraId:g.id,manual:false}:x;
+    }));
   }
   function confirmarImport(){
     const itens=impItens.filter(i=>i.incluir||i.ajustar);
@@ -2112,7 +2159,8 @@ ${paginas}
 
     {impItens&&<RevisarImport itens={impItens} setItens={setImpItens} info={impInfo||{}} banco={impBanco} bancos={data.bancos} catD={catD} catR={catR} currency={currency}
       allData={allData} profileId={profileId} onBanco={v=>{setImpBanco(v);setImpItens(arr=>marcarImport(arr.map(x=>x.mov?.alvo==="b:"+v?{...x,mov:null}:x),v));}} onInverter={inverterTipo}
-      onClose={()=>{setImpItens(null);setImpInfo(null);}} onConfirmar={confirmarImport}/>}
+      onClose={()=>{setImpItens(null);setImpInfo(null);}} onConfirmar={confirmarImport} regras={data.regrasImportacao||[]} onRegra={regraNaRevisao}/>}
+    {modalRegras&&<RegrasModal regras={data.regrasImportacao||[]} setData={setData} transacoes={data.transacoes} bancos={data.bancos} catD={catD} catR={catR} onClose={()=>setModalRegras(false)}/>}
 
     <Card style={{border:`1px solid ${D.gold}44`}}>
       <button onClick={abrirQuick} aria-expanded={quickAberto} style={{display:"flex",justifyContent:"space-between",alignItems:"center",width:"100%",background:"none",border:"none",cursor:"pointer",padding:0,marginBottom:quickAberto?8:0,fontSize:13,fontWeight:700,color:D.gold,textAlign:"left"}}><span>⚡ Lançamento rápido — caiu no banco</span><span style={{fontSize:11}}>{quickAberto?"▲ fechar":"▼ abrir"}</span></button>
@@ -2155,6 +2203,7 @@ ${paginas}
       <Btn onClick={abrirImport} disabled={impLendo} outline>{impLendo?"Lendo arquivo…":"📥 Importar extrato"}</Btn>
       <Btn onClick={()=>setShowNF(true)} color={D.text2} outline sm>📷 Nota fiscal com IA</Btn>
       <Btn onClick={()=>{setModalOrc(true);setOrcForm({});}} color={D.text2} outline sm>🎯 Orçamento</Btn>
+      <Btn onClick={()=>setModalRegras(true)} color={D.text2} outline sm>🏷 Regras de categoria</Btn>
       <Btn onClick={()=>{setModalRec(true);setRecForm({});}} color={D.text2} outline sm>🔄 Nova recorrência</Btn>
       {nfsComNF.length>0&&<Btn onClick={()=>setShowExtratoNF(true)} color={D.text2} outline sm>🧾 Notas para IR ({nfsComNF.length})</Btn>}
     </div>
@@ -6074,7 +6123,7 @@ function AppInner(){
   // mesmo se vierem corrompidos do localStorage/nuvem. Evita crash de renderização.
   const data=(()=>{
     const raw={...EMPTY,...(allData[profileId]||{})};
-    const arrayFields=["transacoes","faturas","investimentos","metas","bancos","supers","orcamentos","recorrencias","dividendos","proventosAgendados","watchlist","alertas","historico","catD","catR"];
+    const arrayFields=["transacoes","faturas","investimentos","metas","bancos","supers","orcamentos","regrasImportacao","recorrencias","dividendos","proventosAgendados","watchlist","alertas","historico","catD","catR"];
     for(const f of arrayFields){ if(!Array.isArray(raw[f])) raw[f]=Array.isArray(EMPTY[f])?[...EMPTY[f]]:[]; }
     if(typeof raw.aporteMensal!=="number") raw.aporteMensal=0;
     return raw;
