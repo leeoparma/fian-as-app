@@ -462,3 +462,12 @@ Caso real (10/08/2026): a trava anti-base64 foi commitada em `89b1499` e reporta
 
 - Texto em `src/ajuda.mjs` (`TEMAS`), tela em `AjudaModal`. `[[nome]]` = rótulo da tela; `tests/ajuda.test.mjs` falha se ele sumir do App.jsx. O teste garante que o NOME existe, não que o passo continua certo: **mudou um fluxo, releia o tema dele.**
 - `aba` é o índice em `TABS`: mudar a ordem das abas exige corrigir aqui.
+
+## Conferir com o banco (Pluggy Passport) — 31/12/2026
+
+- **Só leitura, só comparação, só perfil BR.** `api/bancos.mjs` (função do Vercel, sobe com o push; NÃO é o Worker) → `CompararBanco` na aba Investimentos > Renda Fixa. Nada é gravado em `profiles.data`.
+- **Trava:** o login do Supabase é aberto a cadastro, então token válido não basta. `BANCOS_USER_ID` (uuid do dono) tem que bater; vazio → ninguém entra. Não afrouxar.
+- Variáveis no Vercel: `BANCOS_USER_ID`, `PLUGGY_CLIENT_ID`, `PLUGGY_CLIENT_SECRET`, `PLUGGY_ITEMS` (itemIds separados por vírgula). Mudou variável → precisa de novo deploy. Nunca `VITE_*`: iria para o navegador.
+- A resposta não leva CPF, titular nem número de conta. Pluggy: `amount` = bruto, `balance` = líquido; comparar com o bruto, que é o que o app calcula. IPCA+x vem `rate` 100 + `fixedAnnualRate` x.
+- `compararRF` (src/banco.mjs): taxa ou vencimento diferente nunca casa; taxa igual sozinha não basta. O que não casa aparece nas listas "Só no banco" / "Só no app".
+- Chave pública do Supabase agora mora em `src/supaPublico.mjs` (App e função usam a mesma).

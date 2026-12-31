@@ -22,6 +22,8 @@ grahamDefensivo, numeroGraham, precoTetoBazin, checklistBuyAndHold, CHECKLIST_PA
 filtraFii, FII_PADRAO, serieRendimentosFii, resumoRendimentosFii, serieRecortada, coberturaFfoFii,
 } from "./calc.mjs";
 import {buscarAjuda} from "./ajuda.mjs";
+import {SUPA_URL,SUPA_KEY} from "./supaPublico.mjs";
+import {compararRF} from "./banco.mjs";
 import {decodificar,parseOFX,parseCSV,parsePDF,montarLinhas,criarApelidos,casarRecorrencias,acharRegra,regraCasa,salvarRegra,categorizarItens,textoDeRegra,sugerirBanco,conciliar,acharIgual,aplicarImportacao,acharOutraPonta,lerValor} from "./extrato.mjs";
 import {criarSync,mesclar3} from "./sync.mjs";
 import pdfUrl from "pdfjs-dist/legacy/build/pdf.min.mjs?url";
@@ -32,8 +34,6 @@ import {configurarNf, enfileirar, drenar, urlAssinada} from "./nfstore.mjs";
 const VAPID_PUBLIC="BPG9T3yvnIUJjBeIhAJz28UPwa8qSRuRFqlu-R4tnHcXqHQ20-4BwnZ4IFCSBB_k87dD5pxpgWS1E-eHjx8W6JI";
 const _b64uToU8=s=>{const p="=".repeat((4-s.length%4)%4);const b=atob((s+p).replace(/-/g,"+").replace(/_/g,"/"));return Uint8Array.from(b,c=>c.charCodeAt(0));};
 
-const SUPA_URL="https://llpzdrqgvkpxjnecttkb.supabase.co";
-const SUPA_KEY="eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImxscHpkcnFndmtweGpuZWN0dGtiIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODA3MDA2MjAsImV4cCI6MjA5NjI3NjYyMH0.X3DDKVRppRO-NiC5a2Cc0JrpFAaf5J-hymFHv6vNQ6Q";
 const WORKER="https://controlfinanceiro.leeo-parms.workers.dev";
 const supa={
   h:{"Content-Type":"application/json","apikey":SUPA_KEY,"Authorization":`Bearer ${SUPA_KEY}`},
@@ -2575,6 +2575,48 @@ ${paginas}
 }
 
 // ── Investimentos Tab ─────────────────────────────────────────────────────────
+// Renda fixa do app × banco, pelo Pluggy Passport (api/bancos.mjs). Só mostra; não grava nada.
+function CompararBanco({ativos,currency,userId}){
+  const [r,setR]=useState(null),[ocupado,setOcupado]=useState(false),[copiou,setCopiou]=useState(false);
+  async function buscar(){
+    setOcupado(true);
+    try{
+      const x=await com401(async t=>{const y=await fetch("/api/bancos",{headers:{Authorization:`Bearer ${t}`},cache:"no-store"});if(y.status===401){const e=new Error("login");e.status=401;throw e;}return{st:y.status,c:await y.json().catch(()=>({erro:"resposta"}))};});
+      setR(x.st===200?x.c:{erro:x.c.erro||"resposta",falta:x.c.falta});
+    }catch(e){setR({erro:e?.status===401?"login":"rede"});}
+    setOcupado(false);
+  }
+  const p={fontSize:12,color:D.text3,lineHeight:1.5,margin:"6px 0 0"},f=v=>fmtM(v,currency),sinal=v=>(v>0?"+":v<0?"−":"")+f(Math.abs(v));
+  const msg={login:"Sua sessão venceu. Saia e entre de novo.",rede:"Sem conexão. Tente de novo.",sem_acesso:"Este login não é o autorizado a ver os dados do banco.",chave_recusada:"A Pluggy recusou a chave. Confira o Client ID e o Client Secret no Vercel.",pluggy_fora_do_ar:"A Pluggy não respondeu. Tente mais tarde.",login_fora_do_ar:"Não consegui conferir seu login agora. Tente mais tarde."};
+  const bancos=r?.bancos||[],comErro=bancos.filter(b=>!b.ok),cmp=r?.bancos?compararRF(ativos,bancos.flatMap(b=>b.investimentos)):null;
+  const linha=(k,a,b)=><div key={k} style={{display:"flex",justifyContent:"space-between",gap:8,padding:"6px 0",borderTop:`1px solid ${D.border}`,fontSize:12}}><span style={{color:D.text2,minWidth:0,overflowWrap:"anywhere"}}>{a}</span><span style={{whiteSpace:"nowrap",textAlign:"right"}}>{b}</span></div>;
+  return <Card style={{marginBottom:12}}>
+    <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8}}>
+      <p style={{margin:0,fontSize:14,fontWeight:700,color:D.text}}>🏦 Conferir com o banco</p>
+      <Btn sm onClick={buscar} disabled={ocupado}>{ocupado?"Buscando…":r?"Buscar de novo":"Buscar"}</Btn>
+    </div>
+    <p style={p}>Lê seus investimentos no banco e compara com o app. Não muda nada em nenhum dos dois.</p>
+    {r?.erro==="configurar"?<div style={{marginTop:8,padding:"8px 10px",background:D.bg3,borderRadius:8}}>
+      <p style={{...p,margin:0,color:D.gold}}>Falta configurar no Vercel: {(r.falta||[]).join(", ")}.</p>
+      {(r.falta||[]).includes("BANCOS_USER_ID")&&<><p style={p}>O valor de <b>BANCOS_USER_ID</b> é o código do seu login:</p>
+        <p style={{...p,color:D.text,fontFamily:"monospace",overflowWrap:"anywhere"}}>{userId}</p>
+        <div style={{marginTop:6}}><Btn sm outline onClick={()=>{navigator.clipboard?.writeText(userId).then(()=>setCopiou(true)).catch(()=>{});}}>{copiou?"Copiado":"Copiar código"}</Btn></div></>}
+    </div>:r?.erro&&<p style={{...p,color:D.gold}}>{msg[r.erro]||"Resposta inesperada. Tente de novo mais tarde."}</p>}
+    {cmp&&<>
+      {comErro.length>0&&<p style={{...p,color:D.gold}}>{comErro.length} banco{comErro.length>1?"s não responderam":" não respondeu"} ou precisa de nova autorização no Passport. A comparação abaixo está incompleta.</p>}
+      {bancos.filter(b=>b.atualizado).map((b,i)=><p key={i} style={p}>{b.nome}: dados de {new Date(b.atualizado).toLocaleString("pt-BR",{day:"2-digit",month:"2-digit",hour:"2-digit",minute:"2-digit"})}</p>)}
+      {cmp.pares.length>0?<div style={{marginTop:10}}>
+        <p style={{fontSize:13,fontWeight:700,color:D.text2,margin:"0 0 4px"}}>Encontrados nos dois ({cmp.pares.length}) · diferença <span style={{color:Math.abs(cmp.difPares)<1?D.green:D.gold}}>{sinal(cmp.difPares)}</span></p>
+        {cmp.pares.map(x=>linha(x.app.id,<>{x.app.descricao}<br/><span style={{color:D.text3,fontSize:11}}>no banco: {x.banco.nome}{x.banco.vencimento?` · vence ${dBRcurta(x.banco.vencimento)}`:""}</span></>,<>
+          <b style={{color:Math.abs(x.dif)<1?D.green:D.gold}}>{Math.abs(x.dif)<0.005?"igual":sinal(x.dif)}</b><br/><span style={{color:D.text3,fontSize:11}}>app {f(x.app.valor)}<br/>banco {f(x.banco.bruto??x.banco.liquido)}{x.semBruto?" (líquido)":""}</span></>))}
+        <p style={p}>+ = o banco mostra mais que o app. Valores brutos, antes do imposto.</p>
+      </div>:<p style={{...p,color:D.gold}}>Nenhum ativo casou com segurança. Veja as duas listas abaixo.</p>}
+      {cmp.soBanco.length>0&&<div style={{marginTop:10}}><p style={{fontSize:13,fontWeight:700,color:D.text2,margin:"0 0 4px"}}>Só no banco ({cmp.soBanco.length})</p>{cmp.soBanco.map((b,i)=>linha(b.id||i,<>{b.nome}<br/><span style={{color:D.text3,fontSize:11}}>{[b.inicio&&`desde ${dBRcurta(b.inicio)}`,b.aplicado!=null&&`aplicado ${f(b.aplicado)}`,b.taxa!=null&&`${b.taxa}% ${b.indice||""}`,b.fixa!=null&&`${b.fixa}% ao ano`].filter(Boolean).join(" · ")}</span></>,f(b.bruto??b.liquido)))}</div>}
+      {cmp.soApp.length>0&&<div style={{marginTop:10}}><p style={{fontSize:13,fontWeight:700,color:D.text2,margin:"0 0 4px"}}>Só no app ({cmp.soApp.length})</p>{cmp.soApp.map(a=>linha(a.id,a.descricao,f(a.valor)))}<p style={p}>Pode ser de outro banco, já resgatado, ou com data, valor ou taxa diferente no cadastro.</p></div>}
+      {linha("t",<b>Total da renda fixa</b>,<><b style={{color:D.text}}>app {f(cmp.totalApp)}</b><br/><b style={{color:D.text}}>banco {f(cmp.totalBanco)}</b></>)}
+    </>}
+  </Card>;
+}
 function InvestimentosTab({data,setData,currency,profileId,userId}){
   const [view,setView]=useState("classe");
   const [perRF,setPerRF]=useState("mes");
@@ -3133,6 +3175,7 @@ function InvestimentosTab({data,setData,currency,profileId,userId}){
         <div><p style={{margin:0,fontSize:14,fontWeight:700,color:D.text}}>🏛️ Renda Fixa</p><p style={{margin:0,fontSize:11,color:D.text3}}>Total: {fmtM(totalRF,currency)}</p></div>
         <Badge color={D.gold}>{rendaFixa.length} ativos</Badge>
       </div>
+      {profileId==="br"&&<CompararBanco currency={currency} userId={userId} ativos={rendaFixa.map(i=>({id:i.id,descricao:i.descricao||i.tipo,valor:calcValorAtualRFHistorico(i,seriesBCB,new Date()).valor,aplicado:valorAplicado(i),data:i.data,vencimento:i.vencimento,indice:i.indice,rfTipo:i.rfTipo,pctIndice:i.pctIndice,taxaRF:i.taxaRF}))}/>}
       <InvList invs={rendaFixa} emptyMsg="Nenhum ativo de renda fixa cadastrado."/>
     </div>}
 

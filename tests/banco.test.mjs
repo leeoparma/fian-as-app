@@ -1,0 +1,76 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {compararRF,semelhanca,taxaBanco,taxaApp} from "../src/banco.mjs";
+import {responder} from "../api/bancos.mjs";
+const IT="item-aaaa-1111",ENV={BANCOS_USER_ID:"leo",PLUGGY_CLIENT_ID:"cid",PLUGGY_CLIENT_SECRET:"SEGREDO",PLUGGY_ITEMS:IT};
+const R=(st,j)=>({ok:st<400,status:st,json:async()=>j});
+function falso({user="leo",auth=200,inv=[],quebra=null}={}){
+  const log=[],f=async(u,o={})=>{log.push(u);
+    if(u.includes("/auth/v1/user"))return user?R(200,{id:user}):R(401,{});
+    if(u.endsWith("/auth"))return R(auth,{apiKey:"CHAVE"});
+    if(quebra&&u.includes(quebra))return R(500,{});
+    if(u.includes("/items/"))return R(200,{status:"UPDATED",connector:{name:"C6"},lastUpdatedAt:"2026-12-31T00:00:00Z"});
+    if(u.includes("/accounts"))return R(200,{results:[{name:"Conta",type:"BANK",balance:10.5,number:"123456",taxNumber:"CPFSECRETO",owner:"FULANO"}],totalPages:1});
+    const p=+new URL(u).searchParams.get("page");return R(200,{results:inv.slice(p-1,p),totalPages:Math.max(1,inv.length)});};
+  f.log=log;return f;
+}
+const chama=(o={},buscar=falso())=>responder({metodo:"GET",autorizacao:"Bearer t",env:ENV,buscar,...o});
+test("api/bancos: quem não é o dono nunca chega na Pluggy", async()=>{
+  for(const [o,b,st] of [[{autorizacao:undefined},falso(),401],[{autorizacao:"t"},falso(),401],[{},falso({user:null}),401],[{},falso({user:"estranho"}),403],
+    [{env:{...ENV,BANCOS_USER_ID:""}},falso(),503],[{env:{...ENV,BANCOS_USER_ID:undefined}},falso({user:"estranho"}),503],[{metodo:"POST"},falso(),405]]){
+    const[s]=await chama(o,b);assert.equal(s,st);assert.ok(!b.log.some(u=>u.includes("pluggy")),String(st));
+  }
+});
+test("api/bancos: falta de configuração diz o nome da variável, nunca o valor", async()=>{
+  const[s,c]=await chama({env:{BANCOS_USER_ID:"leo",PLUGGY_CLIENT_SECRET:"SEGREDO"}});
+  assert.equal(s,503);assert.deepEqual(c.falta,["PLUGGY_CLIENT_ID","PLUGGY_ITEMS"]);assert.ok(!JSON.stringify(c).includes("SEGREDO"));
+});
+test("api/bancos: lê todas as páginas, tira resgatados e não devolve segredo, CPF, titular nem número", async()=>{
+  const inv=[{id:"1",name:"CDB",type:"FIXED_INCOME",amount:110,balance:108,amountOriginal:100,rate:101.5,rateType:"CDI",issueDate:"2026-01-02T00:00:00Z",dueDate:"2028-01-02T00:00:00Z",owner:"FULANO",number:"999"},{id:"2",status:"TOTAL_WITHDRAWAL",amount:5},{id:"3",name:"X",amount:7}];
+  const[s,c]=await chama({},falso({inv}));assert.equal(s,200);
+  assert.deepEqual(c.bancos[0].investimentos.map(x=>x.id),["1","3"]);
+  assert.deepEqual(c.bancos[0].investimentos[0],{id:"1",nome:"CDB",tipo:"FIXED_INCOME",subtipo:null,bruto:110,liquido:108,aplicado:100,inicio:"2026-01-02",vencimento:"2028-01-02",taxa:101.5,indice:"CDI",fixa:null});
+  const t=JSON.stringify(c);for(const x of ["SEGREDO","CHAVE","CPFSECRETO","FULANO","123456","999"])assert.ok(!t.includes(x),x);
+});
+test("api/bancos: chave errada, Pluggy fora e um banco com erro", async()=>{
+  assert.deepEqual(await chama({},falso({auth:401})),[502,{erro:"chave_recusada"}]);
+  assert.deepEqual(await chama({},falso({auth:500})),[502,{erro:"pluggy_fora_do_ar"}]);
+  const[s,c]=await chama({},falso({quebra:"/investments"}));assert.equal(s,200);assert.equal(c.bancos[0].ok,false);
+  assert.deepEqual(await chama({},async()=>{throw new Error("rede")}),[502,{erro:"login_fora_do_ar"}]);
+});
+const A=(id,valor,k={})=>({id,descricao:id,valor,aplicado:1000,data:"2026-01-05",indice:"CDI",rfTipo:"pct",pctIndice:101.5,...k});
+const B=(id,bruto,k={})=>({id,nome:id,tipo:"FIXED_INCOME",bruto,liquido:bruto-5,aplicado:1000,inicio:"2026-01-05",vencimento:null,taxa:101.5,indice:"CDI",fixa:null,...k});
+test("taxa: %CDI, IPCA+, prefixado e índice desconhecido", ()=>{
+  assert.deepEqual(taxaBanco({taxa:101.5,indice:"CDI",fixa:null}),{ind:"CDI",modo:"pct",v:101.5});
+  assert.deepEqual(taxaBanco({taxa:100,indice:"IPCA",fixa:6}),{ind:"IPCA",modo:"soma",v:6});
+  assert.deepEqual(taxaBanco({taxa:null,indice:null,fixa:14}),{ind:"Prefixado",modo:"soma",v:14});
+  assert.equal(taxaBanco({taxa:1,indice:"DOLAR",fixa:null}),null);
+  assert.deepEqual(taxaApp({indice:"IPCA",rfTipo:"spread",taxaRF:"6"}),{ind:"IPCA",modo:"soma",v:6});
+});
+test("compararRF: diferença = bruto do banco menos app, maior primeiro; sobras aparecem dos dois lados", ()=>{
+  const r=compararRF([A("a",1100),A("b",2000,{aplicado:1900,data:"2026-03-01"}),A("outro",50,{indice:"IPCA",rfTipo:"soma",taxaRF:6})],[B("x",1101.25),B("y",1990,{aplicado:1900,inicio:"2026-03-02"}),B("z",300,{taxa:120})]);
+  assert.deepEqual(r.pares.map(p=>[p.app.id,p.banco.id,p.dif]),[["b","y",-10],["a","x",1.25]]);
+  assert.deepEqual([r.soApp.map(x=>x.id),r.soBanco.map(x=>x.id)],[["outro"],["z"]]);
+  assert.equal(r.difPares,-8.75);assert.equal(r.totalApp,3150);assert.equal(r.totalBanco,3391.25);
+});
+test("compararRF: mesma taxa sozinha não casa; taxa ou vencimento diferente nunca casa", ()=>{
+  assert.equal(compararRF([A("a",1100,{aplicado:null,data:null})],[B("x",1100)]).pares.length,0);
+  assert.equal(semelhanca(A("a",1),B("x",1,{taxa:102})),null);
+  assert.equal(semelhanca(A("a",1,{vencimento:"2028-01-05"}),B("x",1,{vencimento:"2028-02-05"})),null);
+  assert.equal(semelhanca(A("a",1,{data:"2025-01-05",aplicado:5000}),B("x",1)),-1);
+});
+test("compararRF: dois iguais casam um para um, pelo valor mais próximo; zerado some; sem bruto avisa", ()=>{
+  const r=compararRF([A("a",1100),A("b",1200)],[B("x",1201),B("y",1099),B("zero",0,{liquido:0})]);
+  assert.deepEqual(r.pares.map(p=>p.app.id+p.banco.id).sort(),["ay","bx"]);assert.equal(r.soBanco.length,0);
+  const s=compararRF([A("a",1100)],[B("x",null,{liquido:1090})]);assert.equal(s.pares[0].dif,-10);assert.equal(s.pares[0].semBruto,true);
+  assert.deepEqual(compararRF([],[]).pares,[]);
+});
+test("api/bancos: login recusado não vale nem se a resposta trouxer o id do dono", async()=>{
+  const log=[],b=async u=>{log.push(u);return R(401,{id:"leo"});};
+  assert.equal((await chama({},b))[0],401);assert.equal(log.length,1);
+});
+test("compararRF: índice diferente nunca casa, e um ativo do app não casa com dois do banco", ()=>{
+  assert.equal(semelhanca(A("a",1,{indice:"SELIC",pctIndice:100}),B("x",1,{taxa:100})),null);
+  const r=compararRF([A("a",1100)],[B("x",1100),B("y",1101)]);
+  assert.equal(r.pares.length,1);assert.deepEqual(r.soBanco.map(x=>x.id),["y"]);
+});

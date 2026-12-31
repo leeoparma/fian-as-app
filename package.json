@@ -2,7 +2,7 @@
   "name": "financas-app",
   "version": "1.0.0",
   "scripts": {
-    "test": "node --test tests/calc.test.mjs tests/sync.test.mjs tests/extrato.test.mjs tests/ajuda.test.mjs",
+    "test": "node --test tests/calc.test.mjs tests/sync.test.mjs tests/extrato.test.mjs tests/ajuda.test.mjs tests/banco.test.mjs",
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview"
