@@ -8,7 +8,7 @@ import {
   totaisTransacoes, totalSuper, resumoSuper, resumoIncolink, resumoDividendos, converterEmSuper, desfazerSuper, saldoBanco as saldoBancoCalc, parcelaValor, parcelaData,
   calcSaldos as calcSaldosPure, calcDividas as calcDividasPure, totaisPorPessoa as totaisPorPessoaPure,
   salarioMensal, converteMoeda, taxaMensalSim, simularJuros,
-  semFotos, mesclarFotos, extraiFotosBase64, preverSaldo, gastoMedio, cicloDe, orcamentoNoCiclo,
+  semFotos, mesclarFotos, extraiFotosBase64, preverSaldo, gastoMedio, cicloDe, orcamentoNoCiclo, compararCenario,
   soAtivos, soEncerrados, encerrarInvestimento, casaProvento, proventosDoAtivo, valorMercado, mesclarSnapshot, separarRecorrentes,
   validaInvestimento, corretagemDeCompra, valorAplicado, validaProvento, backfillVinculoProvento, mesDe, mesKeyDe,
   resumoProventos, yieldCarteira, sanitizaFontes, marcaFonteLegado, limpaDyDeFonteDuvidosa, addDias, montarAgendaPush, pendentesRecorrencia,
@@ -1525,29 +1525,81 @@ function dadosPrevisao(data,{profileId,projSal,dias}){
   const temRecReceita=recs.some(r=>r.tipo==="receita"),incluirSal=salM>0&&(projSal[profileId]!=null?projSal[profileId]:!temRecReceita);
   const comGasto=!!(lsGet("prev_gasto")||{})[profileId]; // mesma escolha na aba e no resumo
   const gm=gastoMedio(data.transacoes,recs,hojeStr),piso=Number.isFinite(data.pisoPrevisao)?data.pisoPrevisao:0;
-  const p=preverSaldo({bancos:data.bancos,transacoes:data.transacoes,recorrencias:recs,proventos:data.proventosAgendados||[],hojeStr,dias,piso,salarioMes:incluirSal?salM:0,gastoDia:comGasto&&gm?gm.dia:0});
-  return {p,piso,gm,comGasto,salM,incluirSal,temRecReceita,hojeStr};
+  const entrada={bancos:data.bancos,transacoes:data.transacoes,recorrencias:recs,proventos:data.proventosAgendados||[],hojeStr,dias,piso,salarioMes:incluirSal?salM:0,gastoDia:comGasto&&gm?gm.dia:0},p=preverSaldo(entrada);
+  return {p,entrada,piso,gm,comGasto,salM,incluirSal,temRecReceita,hojeStr};
 }
 const dBRcurta=d=>d.split("-").reverse().join("/");
 function AvisoPiso({p,piso,currency}){
   return <p style={{fontSize:12,color:D.gold,margin:"0 0 6px",lineHeight:1.5}}>⚠️ Fica abaixo de {fmtM(piso,currency)} em {dBRcurta(p.abaixo[0].data)}. Menor saldo: <b>{fmtM(p.minimo.saldo,currency)}</b> em {dBRcurta(p.minimo.data)}.</p>;
 }
-function PrevisaoChart({diario,piso,currency,alto=130}){
+function PrevisaoChart({diario,piso,currency,alto=130,cenario}){ // cenario = segunda linha (roxa)
   const [sel,setSel]=useState(null);
-  const W=340,H=alto,pad=8,vals=diario.map(d=>d.saldo),max=Math.max(...vals,piso,0),min=Math.min(...vals,piso,0),r=(max-min)||1,n=diario.length-1||1;
+  const W=340,H=alto,pad=8,vals=[...diario,...(cenario||[])].map(d=>d.saldo),max=Math.max(...vals,piso,0),min=Math.min(...vals,piso,0),r=(max-min)||1,n=diario.length-1||1;
   const X=i=>pad+i/n*(W-pad*2),Y=v=>H-pad-(v-min)/r*(H-pad*2);
-  let d="";diario.forEach((p,i)=>{d+=i?`H${X(i).toFixed(1)}V${Y(p.saldo).toFixed(1)}`:`M${X(0)} ${Y(p.saldo).toFixed(1)}`;});
+  const traco=l=>l.map((p,i)=>i?`H${X(i).toFixed(1)}V${Y(p.saldo).toFixed(1)}`:`M${X(0)} ${Y(p.saldo).toFixed(1)}`).join("");
   const mover=e=>{const b=e.currentTarget.getBoundingClientRect();setSel(Math.max(0,Math.min(n,Math.round(((e.clientX-b.left)/b.width*W-pad)/(W-pad*2)*n))));};
   const s=diario[sel!=null&&sel<=n?sel:0];
   return <div>
-    <p style={{margin:"0 0 2px",fontSize:12,color:D.text2}}>{sel?dBRcurta(s.data):"Hoje"}: <b style={{color:s.saldo>=piso?D.green:D.red}}>{fmtM(s.saldo,currency)}</b><span style={{color:D.text3}}>{sel?"":" · toque no gráfico para ver o dia"}</span></p>
+    <p style={{margin:"0 0 2px",fontSize:12,color:D.text2}}>{sel?dBRcurta(s.data):"Hoje"}: <b style={{color:s.saldo>=piso?D.green:D.red}}>{fmtM(s.saldo,currency)}</b>{cenario&&sel>0&&<> · no cenário <b style={{color:D.purple}}>{fmtM(cenario[sel].saldo,currency)}</b></>}<span style={{color:D.text3}}>{sel?"":" · toque no gráfico para ver o dia"}</span></p>
     <div style={{position:"relative"}}><svg viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" role="img" aria-label="Saldo previsto dia a dia" onPointerDown={mover} onPointerMove={mover} style={{width:"100%",height:H,display:"block",touchAction:"pan-y",cursor:"crosshair"}}>
       <line x1={pad} x2={W-pad} y1={Y(piso)} y2={Y(piso)} stroke={D.gold} strokeWidth="1" strokeDasharray="4 4" vectorEffect="non-scaling-stroke"/>
-      <path vectorEffect="non-scaling-stroke" d={d} fill="none" stroke={D.green} strokeWidth="2" strokeLinejoin="round"/>
+      <path vectorEffect="non-scaling-stroke" d={traco(diario)} fill="none" stroke={D.green} strokeWidth="2" strokeLinejoin="round" opacity={cenario?.6:1}/>
+      {cenario&&<path vectorEffect="non-scaling-stroke" d={traco(cenario)} fill="none" stroke={D.purple} strokeWidth="2.5" strokeLinejoin="round"/>}
       {sel!=null&&<line x1={X(sel)} x2={X(sel)} y1={pad} y2={H-pad} stroke={D.text3} strokeWidth="1" vectorEffect="non-scaling-stroke"/>}
     </svg>{sel!=null&&<span style={{position:"absolute",left:`${X(sel)/W*100}%`,top:Y(s.saldo),width:9,height:9,borderRadius:9,transform:"translate(-50%,-50%)",background:s.saldo>=piso?D.green:D.red,pointerEvents:"none"}}/>}</div>
     <div style={{display:"flex",justifyContent:"space-between",fontSize:11,color:D.text3}}><span>hoje</span><span style={{color:D.gold}}>- - {piso===0?"zero":`piso ${fmtM(piso,currency)}`}</span><span>{dBRcurta(diario[n].data)}</span></div>
   </div>;
+}
+// ── Cenários "e se": só na memória desta tela, nada vai para o perfil ──
+const FREQ_CEN={unica:"uma vez",semanal:"por semana",quinzenal:"a cada 2 semanas",mensal:"por mês"};
+function CenarioCard({entrada,gm,piso,meses,currency}){
+  const [aj,setAj]=useState([]);const [f,setF]=useState(null);const poe=x=>setF(a=>({...a,...x}));
+  const amanha=addDias(entrada.hojeStr,1),recs=(entrada.recorrencias||[]).filter(r=>!r.pausada&&r.valor>0),lb={fontSize:12,color:D.text3,display:"block"};
+  const r=useMemo(()=>aj.length?compararCenario({...entrada,dias:365},aj,gm):null,[aj,JSON.stringify([entrada.gastoDia,entrada.salarioMes,entrada.hojeStr,piso]),entrada.transacoes,entrada.recorrencias,entrada.bancos,entrada.proventos.length]);
+  const dias=HORIZONTES.find(h=>h[0]===meses)[1],m=v=>fmtM(v,currency),sinal=v=>(v>=0?"+":"−")+m(Math.abs(v));
+  const abre=tipo=>setF({tipo,desde:amanha,frequencia:tipo==="novo"?"mensal":"semanal",natureza:"despesa",valor:"",corte:"20",nome:"",recorrenciaId:"",categoria:""});
+  const texto=a=>{const d=a.desde>amanha?` a partir de ${dBRcurta(a.desde)}`:"";
+    if(a.tipo==="guardar")return `Guardar ${m(a.valor)} ${FREQ_CEN[a.frequencia]}${d}`;
+    if(a.tipo==="categoria")return `Gastar ${a.corte}% menos em ${a.categoria}`;
+    if(a.tipo==="recorrente"){const x=recs.find(y=>y.id===a.recorrenciaId);return `${x?.descricao||"Recorrente"}: ${a.valor>0?`de ${m(x?.valor||0)} para ${m(a.valor)}`:"cancelar"}${d}`;}
+    return `${a.natureza==="receita"?"Entrada":"Gasto"}${a.nome?` “${a.nome}”`:""}: ${m(a.valor)} ${a.frequencia==="unica"?`em ${dBRcurta(a.desde>amanha?a.desde:amanha)}`:FREQ_CEN[a.frequencia]+d}`;};
+  const val=parseFloat(f?.valor),pode=f&&(f.tipo==="categoria"?f.categoria&&+f.corte>0&&+f.corte<=100:f.tipo==="recorrente"?f.recorrenciaId&&val>=0:val>0);
+  const incluir=()=>{const a=f.tipo==="categoria"?{tipo:f.tipo,categoria:f.categoria,corte:+f.corte}:{...f,valor:val,desde:f.desde||amanha,nome:f.nome.trim()};
+    // um ajuste por recorrente/categoria: o novo troca o anterior
+    setAj(l=>[...l.filter(x=>!(x.tipo===a.tipo&&((a.tipo==="recorrente"&&x.recorrenciaId===a.recorrenciaId)||(a.tipo==="categoria"&&x.categoria===a.categoria)))),a]);setF(null);};
+  const cai=r?.cen.abaixo[0],caiBase=r?.base.abaixo[0],op=(v,l)=><option key={v} value={v}>{l}</option>;
+  return <Card>
+    <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8}}><p style={{margin:0,fontSize:14,fontWeight:700,color:D.text}}>🧪 E se…?</p>{aj.length>0&&<button onClick={()=>setAj([])} style={{border:"none",background:"none",color:D.text3,cursor:"pointer",fontSize:12,textDecoration:"underline"}}>Limpar</button>}</div>
+    <p style={{fontSize:12,color:D.text3,margin:"4px 0 10px",lineHeight:1.5}}>Simulação. Não lança nada e some quando você sai desta aba.</p>
+    {aj.map((a,i)=><div key={i} style={{display:"flex",alignItems:"center",gap:8,background:D.bg3,borderRadius:8,padding:"6px 6px 6px 10px",marginBottom:6}}><span style={{flex:1,minWidth:0,fontSize:13,color:D.text,overflowWrap:"anywhere"}}>{texto(a)}</span><button aria-label={"Tirar: "+texto(a)} onClick={()=>setAj(l=>l.filter((_,k)=>k!==i))} style={{border:"none",background:"none",color:D.text3,cursor:"pointer",fontSize:15,padding:6}}>✕</button></div>)}
+    {!f&&<div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(130px,1fr))",gap:8}}>
+      <Btn sm outline onClick={()=>abre("guardar")}>Guardar dinheiro</Btn>
+      <Btn sm outline onClick={()=>abre("novo")}>Novo gasto ou renda</Btn>
+      {recs.length>0&&<Btn sm outline onClick={()=>abre("recorrente")}>Mudar recorrente</Btn>}
+      {gm&&gm.porCategoria.length>0&&<Btn sm outline onClick={()=>abre("categoria")}>Cortar categoria</Btn>}
+    </div>}
+    {f&&<div style={{display:"flex",flexDirection:"column",gap:8,background:D.bg3,border:`1px solid ${D.border2}`,borderRadius:8,padding:10}}>
+      {f.tipo==="novo"&&<label style={lb}>O que é<select value={f.natureza} onChange={e=>poe({natureza:e.target.value})} style={{marginTop:4}}>{op("despesa","Gasto")}{op("receita","Renda")}</select></label>}
+      {f.tipo==="novo"&&<label style={lb}>Nome (opcional)<input value={f.nome} onChange={e=>poe({nome:e.target.value})} placeholder="ex: viagem" style={{marginTop:4}}/></label>}
+      {f.tipo==="recorrente"&&<label style={lb}>Qual recorrente<select value={f.recorrenciaId} onChange={e=>poe({recorrenciaId:e.target.value,valor:String(recs.find(x=>x.id===e.target.value)?.valor??"")})} style={{marginTop:4}}><option value="" disabled>Selecione...</option>{recs.map(x=>op(x.id,`${x.descricao} (${x.tipo==="receita"?"+":"−"}${m(x.valor)} ${FREQ_CEN[x.frequencia||"mensal"]})`))}</select></label>}
+      {f.tipo==="categoria"&&<label style={lb}>Categoria<select value={f.categoria} onChange={e=>poe({categoria:e.target.value})} style={{marginTop:4}}><option value="" disabled>Selecione...</option>{gm.porCategoria.map(c=>op(c.categoria,`${c.categoria} (média ${m(c.mes)}/mês)`))}</select></label>}
+      {f.tipo==="categoria"?<label style={lb}>Gastar quantos % a menos<input type="number" inputMode="decimal" min="1" max="100" value={f.corte} onChange={e=>poe({corte:e.target.value})} style={{marginTop:4}}/></label>
+        :<label style={lb}>{f.tipo==="recorrente"?"Novo valor":"Valor"} ({currency})<input type="number" inputMode="decimal" value={f.valor} onChange={e=>poe({valor:e.target.value})} style={{marginTop:4}}/>{f.tipo==="recorrente"&&<span style={{fontSize:11}}>Use 0 para simular o cancelamento.</span>}</label>}
+      {(f.tipo==="guardar"||f.tipo==="novo")&&<label style={lb}>Com que frequência<select value={f.frequencia} onChange={e=>poe({frequencia:e.target.value})} style={{marginTop:4}}>{Object.entries(FREQ_CEN).map(([k,v])=>op(k,v[0].toUpperCase()+v.slice(1)))}</select></label>}
+      {f.tipo!=="categoria"&&<label style={lb}>{f.frequencia==="unica"&&f.tipo!=="recorrente"?"Em que dia":"A partir de"}<input type="date" min={amanha} value={f.desde} onChange={e=>poe({desde:e.target.value})} style={{marginTop:4}}/></label>}
+      <div style={{display:"flex",gap:8,justifyContent:"flex-end"}}><Btn sm outline color={D.text3} onClick={()=>setF(null)}>Cancelar</Btn><Btn sm disabled={!pode} onClick={incluir}>Simular</Btn></div>
+    </div>}
+    {r&&<div style={{marginTop:14}}>
+      <p style={{fontSize:13,lineHeight:1.5,margin:"0 0 10px",color:cai?D.gold:D.green}}>{cai?<>⚠️ Neste cenário o saldo fica abaixo de {m(piso)} em <b>{dBRcurta(cai.data)}</b>{caiBase?caiBase.data===cai.data?", no mesmo dia que sem ele":`; sem ele, em ${dBRcurta(caiBase.data)}`:". Sem ele, não ficaria em 12 meses"}.</>:<>✓ Neste cenário o saldo não fica abaixo de {m(piso)} em 12 meses{caiBase?`. Sem ele, ficaria em ${dBRcurta(caiBase.data)}`:""}.</>}</p>
+      <PrevisaoChart key={meses} diario={r.base.diario.slice(0,dias+1)} cenario={r.cen.diario.slice(0,dias+1)} piso={piso} currency={currency} alto={160}/>
+      <p style={{fontSize:11,margin:"6px 0 10px",color:D.text2}}><span style={{color:D.green}}>━</span> como está <span style={{color:D.purple,marginLeft:10}}>━</span> cenário</p>
+      <table style={{width:"100%",borderCollapse:"collapse",fontSize:12}}><thead><tr>{["Em","Como está","Cenário","Diferença"].map((h,i)=><th key={h} style={{textAlign:i?"right":"left",fontWeight:400,color:D.text3,fontSize:11,padding:i?"4px 0 4px 4px":"4px 0"}}>{h}</th>)}</tr></thead>
+        <tbody>{r.marcos.map((x,i)=><tr key={x.dias} style={{borderTop:`1px solid ${D.border}`}}><td style={{padding:"7px 0",color:D.text2,whiteSpace:"nowrap"}}>{HORIZONTES[i][0]} meses</td>{[[x.antes,x.antes>=piso?D.text:D.red,m(x.antes)],[x.depois,x.depois>=piso?D.text:D.red,m(x.depois)],[x.dif,x.dif>=0?D.green:D.red,sinal(x.dif)]].map(([,c,t],k)=><td key={k} style={{textAlign:"right",padding:"7px 0 7px 4px",color:c,fontWeight:k===2?700:400}}>{t}</td>)}</tr>)}</tbody></table>
+      {r.guardado>0&&(()=>{const neg=r.cen.diario.find(d=>d.saldo<0);return <p style={{fontSize:12,color:neg?D.gold:D.text2,margin:"8px 0 0",lineHeight:1.5}}>{neg?<>Guardar isso não cabe por 12 meses: as contas ficam negativas em {dBRcurta(neg.data)}.</>:<>Em 12 meses você teria guardado <b>{m(r.guardado)}</b>. Esse dinheiro sai das contas, mas continua seu.</>}</p>;})()}
+      {r.usaGasto&&!entrada.gastoDia&&<p style={{fontSize:12,color:D.gold,margin:"8px 0 0",lineHeight:1.5}}>Para cortar uma categoria, liguei aqui o gasto do dia a dia nas duas linhas. Por isso “como está” sai menor que a previsão de cima.</p>}
+      <p style={{fontSize:11,color:D.text3,margin:"8px 0 0"}}>Depois de 3 meses é estimativa.</p>
+    </div>}
+  </Card>;
 }
 const HORIZONTES=[[3,90],[6,180],[12,365]]; // 3 meses = os 90 dias do resumo no Dashboard
 const ORIGEM_PREV={recorrente:"🔄 recorrente",fatura:"💳 fatura",provento:"📈 provento",lancado:"📌 já lançado"};
@@ -1555,7 +1607,7 @@ function PrevisaoTab({data,setData,currency,profileId,projSal,setProjSal}){
   const [meses,setMeses]=useState(3);const [mais,setMais]=useState(false);
   const [gastoOn,setGastoOn]=useState(()=>!!(lsGet("prev_gasto")||{})[profileId]);
   const dias=HORIZONTES.find(h=>h[0]===meses)[1];
-  const {p,piso,gm,salM,incluirSal,temRecReceita,hojeStr}=dadosPrevisao(data,{profileId,projSal,dias});
+  const {p,entrada,piso,gm,salM,incluirSal,temRecReceita,hojeStr}=dadosPrevisao(data,{profileId,projSal,dias});
   const [pisoTxt,setPisoTxt]=useState(piso?String(piso):"");
   const salvaPiso=()=>{const v=parseFloat(pisoTxt),novo=Number.isFinite(v)?v:0;if(novo!==piso)setData(d=>({...d,pisoPrevisao:novo}));};
   const lista=mais?p.eventos:p.eventos.slice(0,12),chk={margin:0,flexShrink:0,width:18,height:18,padding:0},lb={fontSize:12,color:D.text2,display:"flex",alignItems:"center",gap:8,cursor:"pointer",marginTop:10};
@@ -1580,6 +1632,7 @@ function PrevisaoTab({data,setData,currency,profileId,projSal,setProjSal}){
       {p.avisos.cartoesSemData.length>0&&<p style={{fontSize:12,color:D.gold,margin:"10px 0 0"}}>{p.avisos.cartoesSemData.join(", ")}: sem dia de fechamento ou vencimento, então a dívida toda sai amanhã. Preencha em Bancos.</p>}
       {p.avisos.quinzenalSemData.length>0&&<p style={{fontSize:12,color:D.gold,margin:"10px 0 0"}}>{p.avisos.quinzenalSemData.join(", ")}: quinzenal sem data de início, pode estar na semana errada. Preencha a primeira parcela em Recorrentes.</p>}
     </Card>
+    <CenarioCard entrada={entrada} gm={gm} piso={piso} meses={meses} currency={currency}/>
     <Card>
       <p style={{margin:"0 0 6px",fontSize:14,fontWeight:700,color:D.text}}>O que entra e sai</p>
       {p.eventos.length===0&&<p style={{fontSize:13,color:D.text3,margin:0}}>Nada previsto. Cadastre recorrentes em Lançamentos para a previsão funcionar.</p>}

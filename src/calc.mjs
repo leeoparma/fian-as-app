@@ -519,8 +519,9 @@ export function preverSaldo({bancos=[],transacoes=[],recorrencias=[],proventos=[
     const {datas,semFase}=datasAVencer(r,txs,hojeStr,dias);
     if(semFase)avisos.quinzenalSemData.push(r.descricao);
     for(const [d,vencida] of datas){
-      if(cartoes.has(r.bancoId))noCartao.push({bancoId:r.bancoId,data:d,tipo:r.tipo,valor:r.valor});
-      else add(d,r.tipo,r.valor,r.descricao,"recorrente",vencida?{vencida:d}:null);
+      const v=r.muda&&d>=r.muda.desde?r.muda.valor:r.valor; // `muda` só existe em cenário simulado
+      if(cartoes.has(r.bancoId))noCartao.push({bancoId:r.bancoId,data:d,tipo:r.tipo,valor:v});
+      else add(d,r.tipo,v,r.descricao,"recorrente",vencida?{vencida:d}:null);
     }
   }
   // cartões
@@ -563,6 +564,34 @@ export function gastoMedio(transacoes,recorrencias,hojeStr){
   for(const t of desp)if(meses.includes(mesDe(t.data))&&!fixa(t)){cat[t.categoria||"Outros"]=(cat[t.categoria||"Outros"]||0)+_centP(t.valor);tot+=_centP(t.valor);}
   const n=meses.length,diasTot=meses.reduce((a,k)=>{const [ay,am]=k.split("-").map(Number);return a+new Date(ay,am,0).getDate();},0);
   return {mes:Math.round(tot/n)/100,dia:tot/100/diasTot,meses:n,porCategoria:Object.entries(cat).map(([categoria,v])=>({categoria,mes:Math.round(v/n)/100})).sort((a,b)=>b.mes-a.mes)};
+}
+
+// ── Cenários "e se" (31/12/2026) ─────────────────────────────────────────────
+// Roda a MESMA previsão duas vezes: como está e com os ajustes. Nada é gravado.
+// ajustes: {tipo:"guardar",valor,frequencia,desde}
+//          {tipo:"novo",natureza:"despesa"|"receita",nome,valor,frequencia,desde}
+//          {tipo:"recorrente",recorrenciaId,valor,desde}      valor 0 = cancelar
+//          {tipo:"categoria",categoria,corte}                 corte em %, 0 a 100
+// frequencia: "unica" | "semanal" | "quinzenal" | "mensal"
+export function compararCenario(entrada,ajustes,gm){
+  const {hojeStr,dias=365,transacoes=[],recorrencias=[],gastoDia=0}=entrada,amanha=addDias(hojeStr,1),fim=addDias(hojeStr,dias);
+  const de=a=>a.desde&&a.desde>amanha?a.desde:amanha; // cenário não reescreve o passado
+  const cortes=new Map();let recs=recorrencias,txs=transacoes,guardado=0;
+  (ajustes||[]).forEach((a,i)=>{
+    if(a.tipo==="categoria"){cortes.set(a.categoria,Math.min(100,Math.max(0,+a.corte||0)));return;}
+    if(a.tipo==="recorrente"){recs=recs.map(r=>r.id===a.recorrenciaId?{...r,muda:{desde:de(a),valor:Math.max(0,+a.valor||0)}}:r);return;}
+    if(!(+a.valor>0))return;
+    const x={id:"cenario_"+i,tipo:a.tipo==="novo"&&a.natureza==="receita"?"receita":"despesa",descricao:a.nome||"Cenário",valor:+a.valor,bancoId:null};
+    const unica=a.frequencia==="unica",rec={...x,frequencia:a.frequencia,inicio:de(a)};
+    if(unica)txs=[...txs,{...x,data:de(a)}];else recs=[...recs,rec];
+    if(a.tipo==="guardar")guardado+=_centP(a.valor)*(unica?(de(a)<=fim?1:0):ocorrenciasRecorrencia(rec,hojeStr,dias).length);
+  });
+  // Cortar uma categoria só faz sentido com o gasto do dia a dia ligado nos DOIS lados
+  const usaGasto=cortes.size>0&&!!gm,dia=usaGasto?gm.dia:gastoDia;
+  const cortado=usaGasto&&gm.mes>0?gm.porCategoria.reduce((s,c)=>s+c.mes*(cortes.get(c.categoria)||0)/100,0)/gm.mes:0;
+  const base=preverSaldo({...entrada,dias,gastoDia:dia}),cen=preverSaldo({...entrada,dias,transacoes:txs,recorrencias:recs,gastoDia:dia*(1-cortado)});
+  return {base,cen,guardado:guardado/100,usaGasto,
+    marcos:[90,180,365].filter(d=>d<=dias).map(d=>({dias:d,antes:base.diario[d].saldo,depois:cen.diario[d].saldo,dif:Math.round((cen.diario[d].saldo-base.diario[d].saldo)*100)/100}))};
 }
 
 // Duplicatas de importação: ver conciliar() em src/extrato.mjs

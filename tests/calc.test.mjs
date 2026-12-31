@@ -28,7 +28,7 @@ tipoFii,metricasImovel,dyFii12m,tendenciaFii,filtraFii,FII_PADRAO,
 serieRendimentosFii,resumoRendimentosFii,serieRecortada,coberturaFfoFii,
 } from "../src/calc.mjs";
 import {conciliar} from "../src/extrato.mjs";
-import {cicloDe,orcamentoNoCiclo} from "../src/calc.mjs";
+import {cicloDe,orcamentoNoCiclo,compararCenario} from "../src/calc.mjs";
 
 const aprox=(a,b,tol=0.01)=>assert.ok(Math.abs(a-b)<=tol,`esperado ~${b}, veio ${a}`);
 
@@ -2791,4 +2791,51 @@ test("recorrente que ainda vence no ciclo sai do valor por dia, sem contar duas 
 test("estourou: por dia é zero, nunca negativo",()=>{
   const r=oc({},{transacoes:[dsp("2026-12-31",250.1)]});
   assert.equal(r.resta,-50.1);assert.equal(r.porDia,0);
+});
+
+// ── Cenários "e se" (31/12/2026) ────────────────────────────────────────────
+const alug={id:"A",tipo:"despesa",descricao:"Aluguel",valor:700,frequencia:"semanal",diaSemana:6,ultimoLanc:"2026-12-26"}; // sáb: 13 até 31/03
+const cz=(ajustes,o,gm)=>compararCenario({bancos:[cc],hojeStr:HPV,dias:90,recorrencias:[alug],...o},ajustes,gm);
+test("cenário vazio é igual à previsão, e o original não é alterado",()=>{
+  const orig=JSON.stringify(alug),r=cz([]);
+  assert.equal(r.cen.fim,r.base.fim);assert.equal(r.base.fim,5000-13*700);assert.equal(r.guardado,0);
+  cz([{tipo:"recorrente",recorrenciaId:"A",valor:1}]);assert.equal(JSON.stringify(alug),orig);
+});
+test("guardar por semana: sai das contas e aparece como guardado",()=>{
+  const r=cz([{tipo:"guardar",valor:100,frequencia:"semanal",desde:"2027-01-06"}]); // quartas até 31/03: 13
+  assert.equal(r.guardado,1300);assert.equal(r.marcos[0].dif,-1300);
+  assert.equal(cz([{tipo:"guardar",valor:100,frequencia:"mensal",desde:"2027-01-06"}]).guardado,300);
+  assert.equal(cz([{tipo:"guardar",valor:100,frequencia:"unica",desde:"2027-06-01"}]).guardado,0,"fora do período");
+});
+test("mudar recorrente vale da data em diante; a vencida mantém o valor antigo",()=>{
+  let r=cz([{tipo:"recorrente",recorrenciaId:"A",valor:750,desde:"2027-02-01"}]); // sáb 06/02 a 27/03: 8
+  assert.equal(r.marcos[0].dif,-400);
+  assert.equal(cz([{tipo:"recorrente",recorrenciaId:"A",valor:750,desde:"2027-02-06"}]).marcos[0].dif,-400,"no próprio dia da cobrança já vale");
+  const v={...alug,ultimoLanc:"2026-12-19"}; // a de 26/12 está vencida
+  r=cz([{tipo:"recorrente",recorrenciaId:"A",valor:0}],{recorrencias:[v]});
+  assert.equal(r.base.fim,5000-14*700);assert.equal(r.cen.fim,4300);
+});
+test("mudar recorrente que está no cartão muda a fatura",()=>{
+  const r=cz([{tipo:"recorrente",recorrenciaId:"A",valor:600}],{bancos:[cc,cartao],recorrencias:[{...alug,bancoId:"k"}]});
+  assert.ok(r.marcos[0].dif>0&&r.marcos[0].dif%100===0);
+});
+test("gasto único e renda nova; data no passado vira amanhã",()=>{
+  assert.equal(cz([{tipo:"novo",natureza:"despesa",valor:3000,frequencia:"unica",desde:"2027-03-10"}]).marcos[0].dif,-3000);
+  assert.equal(cz([{tipo:"novo",natureza:"receita",valor:200,frequencia:"quinzenal",desde:"2027-01-08"}]).marcos[0].dif,1200); // 08/01 a 19/03: 6
+  const r=cz([{tipo:"novo",natureza:"despesa",valor:50,frequencia:"unica",desde:"2026-01-01"}]);
+  assert.equal(r.cen.saldoHoje,5000);assert.equal(r.cen.diario[1].saldo,4950);
+  assert.equal(r.guardado,0,"gasto não é dinheiro guardado");
+});
+test("cortar categoria liga o gasto do dia a dia nos dois lados",()=>{
+  const gm={mes:900,dia:30,meses:3,porCategoria:[{categoria:"Alimentação",mes:600},{categoria:"Lazer",mes:300}]};
+  let r=cz([{tipo:"categoria",categoria:"Alimentação",corte:50}],{recorrencias:[]},gm); // corta 1/3 de 30 = 10/dia
+  assert.equal(r.usaGasto,true);assert.equal(r.base.fim,5000-90*30);assert.equal(r.marcos[0].dif,900);
+  r=cz([{tipo:"categoria",categoria:"Alimentação",corte:50},{tipo:"categoria",categoria:"Alimentação",corte:250}],{recorrencias:[]},gm);
+  assert.equal(r.marcos[0].dif,1800,"o último corte vale, no máximo 100%");
+  assert.equal(cz([],{recorrencias:[],gastoDia:30},gm).base.fim,5000-90*30);
+  assert.equal(cz([{tipo:"categoria",categoria:"Lazer",corte:50}],{},null).marcos[0].dif,0);
+});
+test("12 meses: três marcos, e dois ajustes somam",()=>{
+  const r=cz([{tipo:"guardar",valor:100,frequencia:"mensal",desde:"2027-01-15"},{tipo:"novo",natureza:"receita",valor:300,frequencia:"mensal",desde:"2027-01-15"}],{dias:365});
+  assert.deepEqual(r.marcos.map(m=>[m.dias,m.dif]),[[90,600],[180,1200],[365,2400]]);
 });

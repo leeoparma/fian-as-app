@@ -420,3 +420,11 @@ Caso real (10/08/2026): a trava anti-base64 foi commitada em `89b1499` e reporta
 - Tudo em `src/extrato.mjs`: `regraCasa` (sem acento, começo de palavra; até 3 letras exige palavra inteira), `acharRegra` (texto mais longo vence, depois a que tem conta), `salvarRegra` (mesmo texto+tipo+conta atualiza), `categorizarItens`.
 - **Ordem:** escolha à mão (`manual`) → regra → histórico aprendido → palavras conhecidas → "Outros". `categorizarItens` roda dentro de `marcarImport`, então trocar a conta ou inverter o sinal recalcula tudo, menos o `manual`.
 - Regra **não** altera lançamento antigo, **não** desmarca nem marca repetido e **não** aceita categoria interna (transferência exige as duas pontas).
+
+## Cenários "e se" — 31/12/2026
+
+- `compararCenario(entrada, ajustes, gm)` (calc.mjs) roda `preverSaldo` duas vezes com a MESMA entrada da aba (`dadosPrevisao().entrada`). Não existe segunda fórmula de projeção.
+- **Nada é gravado:** os ajustes vivem no `useState` do `CenarioCard` e somem ao sair da aba. Salvar cenários só se o Leo pedir.
+- `rec.muda={desde,valor}` só existe dentro da simulação; a ocorrência já vencida mantém o valor antigo. Valor 0 = cancelar.
+- Cortar categoria liga o gasto do dia a dia nos DOIS lados; ligar só no cenário inventaria uma piora.
+- "Guardar" reduz o saldo das contas; o total guardado só aparece se as contas não ficarem negativas nos 12 meses.
