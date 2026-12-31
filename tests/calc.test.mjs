@@ -6,7 +6,7 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {
-  CAT_INTERNAS,_ymdC,faturaDeCompra,vencimentoDe,faturaAbertaHoje,totalPagoFatura,calcFaturaPagamentos,
+  CAT_INTERNAS,_ymdC,faturaDeCompra,vencimentoDe,faturaAbertaHoje,totalPagoFatura,calcFaturaPagamentos,faturasCartao,pagamentosSoltos,ligarAoCartao,
   calcRFAnual,calcValorAtualRF,calcImpostoBR,calcImpostoAU,
   aporteMedio,totalProventoAgendado,diasAte,
   totaisTransacoes,periodosSuper,resumoSuper,resumoIncolink,resumoDividendos,pctDividendo,saldoSuper,totalSuper,converterEmSuper,desfazerSuper,saldoBanco,parcelaValor,parcelaData,
@@ -71,15 +71,16 @@ test("fatura aberta hoje: depois do fechamento é a do mês seguinte", ()=>{
 test("pagamento de fatura: categoria é interna (não conta como receita/despesa real)", ()=>{
   assert.ok(CAT_INTERNAS.includes("Pagamento de fatura"));
 });
-test("totalPagoFatura: soma só receitas de pagamento daquele cartão", ()=>{
+test("totalPagoFatura: toda entrada no cartão abate, só daquele cartão", ()=>{
   const txs=[
     {tipo:"receita",categoria:"Pagamento de fatura",bancoId:"cartaoA",valor:200},
     {tipo:"receita",categoria:"Pagamento de fatura",bancoId:"cartaoA",valor:50},
     {tipo:"receita",categoria:"Pagamento de fatura",bancoId:"cartaoB",valor:999}, // outro cartão
     {tipo:"despesa",categoria:"Pagamento de fatura",bancoId:"cartaoA",valor:250}, // a perna de origem, não conta aqui
-    {tipo:"receita",categoria:"Salário",bancoId:"cartaoA",valor:1000}, // receita normal, não é pagamento
+    {tipo:"receita",categoria:"Transferência",bancoId:"cartaoA",valor:1000}, // aporte feito na aba Bancos: também paga (31/12/2026)
+    {tipo:"receita",categoria:"Outros",bancoId:"cartaoA",valor:30}, // estorno
   ];
-  assert.equal(totalPagoFatura(txs,"cartaoA"),250);
+  assert.equal(totalPagoFatura(txs,"cartaoA"),1280);
 });
 test("cascata: pagamento quita só a fatura fechada mais antiga, resto fica intacto", ()=>{
   const faturas=[
@@ -2906,4 +2907,76 @@ test("gasto médio: categoria desmarcada sai da conta mas continua na lista, com
   assert.equal(r.mes,300);perto2(r.dia,900/91);assert.deepEqual(r.porCategoria,[{categoria:"Mercado",mes:300}]);
   assert.deepEqual(r.todas,[{categoria:"Bens",mes:2000,em:["2026-09"],fora:true},{categoria:"Mercado",mes:300,em:["2026-09","2026-10","2026-11"],fora:false}]);
   assert.equal(gastoMedio(txs,[],HPV,["Bens","Mercado"]).mes,0);
+});
+
+// ── Cartão pago aos poucos, antes do vencimento (31/12/2026) ─────────────────
+const MC={id:"mc",nome:"Mastercard",tipo:"cartão",saldoInicial:0,diaFecha:28,diaVence:22},CC={id:"cc",nome:"CommBank",tipo:"corrente",saldoInicial:0},NB={id:"nb",nome:"NAB",tipo:"corrente",saldoInicial:0};
+const T_=(id,data,valor,tipo,bancoId,categoria,descricao="x",k={})=>({id,data,valor,tipo,bancoId,categoria,descricao,...k});
+test("faturasCartao: aportes antes do vencimento pagam a mais antiga e sobram para a aberta", ()=>{
+  const txs=[T_("c1","2026-11-10",2000,"despesa","mc","Mercado"),T_("c2","2026-12-10",500,"despesa","mc","Mercado"),
+    T_("p1","2026-11-15",900,"receita","mc","Transferência"),T_("p2","2026-12-01",800,"receita","mc","Pagamento de fatura"),T_("p3","2026-12-18",700,"receita","mc","Outros")];
+  const r=faturasCartao(MC,txs,"2026-12-20");
+  assert.deepEqual(r.faturas.map(f=>[f.k,f.status,f.total,f.pago,f.restante]),[["2026-11-28","anterior",2000,2000,0],["2026-12-28","aberta",500,400,100]]);
+  assert.equal(r.deveHoje,100);assert.equal(r.credito,0);
+});
+test("faturasCartao: pagou mais do que devia vira crédito; parcela futura não entra no que deve hoje", ()=>{
+  const txs=[T_("c1","2026-12-10",500,"despesa","mc","Mercado"),T_("c2","2027-01-10",300,"despesa","mc","Mercado"),T_("p","2026-12-12",650,"receita","mc","Transferência")];
+  const r=faturasCartao(MC,txs,"2026-12-20");
+  assert.equal(r.credito,150);assert.equal(r.deveHoje,-150);
+  assert.deepEqual(r.faturas.map(f=>[f.status,f.restante]),[["aberta",0],["futura",300]]);
+});
+test("faturasCartao: saldo inicial negativo é dívida da aberta; positivo abate; sem dia de fechamento não há fatura", ()=>{
+  const c=[T_("c1","2026-12-10",500,"despesa","mc","Mercado")];
+  assert.equal(faturasCartao({...MC,saldoInicial:-200},c,"2026-12-20").faturas[0].restante,700);
+  assert.equal(faturasCartao({...MC,saldoInicial:200},c,"2026-12-20").faturas[0].restante,300);
+  assert.deepEqual(faturasCartao({...MC,diaFecha:null},c,"2026-12-20"),{faturas:null,credito:0,deveHoje:500});
+});
+test("faturasCartao e previsão dizem o mesmo valor em aberto", ()=>{
+  const txs=[T_("c1","2026-11-10",2000.35,"despesa","mc","Mercado"),T_("c2","2026-12-10",500.1,"despesa","mc","Mercado"),T_("p1","2026-12-01",1200.07,"receita","mc","Transferência")];
+  for(const ini of [0,-150.5,90]){
+    const b={...MC,saldoInicial:ini},f=faturasCartao(b,txs,"2026-12-31").faturas.reduce((a,x)=>a+x.restante,0);
+    const p=preverSaldo({bancos:[CC,b],transacoes:txs,hojeStr:"2026-12-31"}).eventos.filter(e=>e.origem==="fatura").reduce((a,e)=>a+e.valor,0);
+    assert.equal(Math.round(f*100),Math.round(p*100));
+  }
+});
+test("pagamentosSoltos: acha o pagamento que saiu da conta e não chegou no cartão", ()=>{
+  const txs=[T_("a","2026-12-01",800,"despesa","cc","Outros","Transfer to MASTERCARD xx12"),
+    T_("b","2026-12-02",50,"despesa","cc","Visa","Taxa do visto"),                    // "Visa" = visto, não é cartão
+    T_("c","2026-12-03",300,"despesa","cc","Transferência","Transf. → Mastercard"),T_("c2","2026-12-03",300,"receita","mc","Transferência"), // certo
+    T_("d","2026-12-04",400,"despesa","cc","Transferência","Transfer credit card saver"),T_("d2","2026-12-04",400,"receita","nb","Transferência"), // foi p/ NAB
+    T_("e","2026-12-05",900,"despesa","mc","Outros","Mastercard fee"),                 // compra no próprio cartão
+    T_("g","2026-12-06",70,"despesa","cc","Outros","Fatura",{transfId:"x"}),T_("h","2026-12-06",71,"despesa","cc","Pagamento de fatura","y",{pagamentoFaturaId:"z"})];
+  assert.deepEqual(pagamentosSoltos([CC,NB,MC],txs,"mc").map(x=>[x.t.id,x.par]),[["a",null]]);
+});
+test("pagamentosSoltos: entrada já importada no cartão é aproveitada, não repetida; cada uma serve uma vez", ()=>{
+  const txs=[T_("a","2026-12-01",250,"despesa","cc","Outros","PayID 88"),T_("r","2026-12-03",250,"receita","mc","Outros","Payment received"),
+    T_("b","2026-12-03",250,"despesa","cc","Outros","outra coisa"),T_("z","2026-12-20",250,"despesa","cc","Outros","longe")];
+  const s=pagamentosSoltos([CC,MC],txs,"mc");assert.deepEqual(s.map(x=>[x.t.id,x.par?.id]),[["a","r"]]);
+  let n=0;const dep=ligarAoCartao(txs,s,MC,[CC,MC],()=>"n"+(++n));
+  assert.equal(dep.length,4);assert.deepEqual(["a","r"].map(i=>dep.find(t=>t.id===i).categoria),["Pagamento de fatura","Pagamento de fatura"]);
+  assert.equal(dep.find(t=>t.id==="b"),txs[2]);
+});
+test("pagamentosSoltos: cartão chamado Visa não puxa o visto; pagamento de OUTRO cartão fica fora; 3 dias é o limite", ()=>{
+  const VS={...MC,id:"vs",nome:"Visa"},t=[T_("a","2026-12-01",50,"despesa","cc","Visa","Taxa visa imigração")];
+  assert.deepEqual(pagamentosSoltos([CC,VS],t,"vs"),[]);
+  const o=[T_("a","2026-12-01",90,"despesa","cc","Outros","PayID"),T_("r","2026-12-01",90,"receita","vs","Outros")];
+  assert.deepEqual(pagamentosSoltos([CC,MC,VS],o,"mc"),[]);assert.equal(pagamentosSoltos([CC,MC,VS],o,"vs").length,1);
+  const l=d=>pagamentosSoltos([CC,MC],[T_("a","2026-12-01",90,"despesa","cc","Outros","PayID"),T_("r",d,90,"receita","mc","Outros")],"mc").length;
+  assert.equal(l("2026-12-04"),1);assert.equal(l("2026-12-05"),0);
+});
+test("pagamentosSoltos: busca por nome (sem acento) ou por valor", ()=>{
+  const txs=[T_("a","2026-12-01",800,"despesa","cc","Outros","Cartão João"),T_("b","2026-12-02",123.45,"despesa","cc","Outros","PayID")];
+  const ids=q=>pagamentosSoltos([CC,MC],txs,"mc",q).map(x=>x.t.id);
+  assert.deepEqual(ids("joao"),["a"]);assert.deepEqual(ids("123,45"),["b"]);assert.deepEqual(ids("123.45"),["b"]);assert.deepEqual(ids("800"),["a"]);
+  txs.push(T_("m","2026-12-03",2098.79,"despesa","cc","Outros","PayID"));for(const v of ["2.098,79","2,098.79","2098.79"])assert.deepEqual(ids(v),["m"]);assert.deepEqual(ids("nada"),[]);
+});
+test("ligarAoCartao: cria a entrada no cartão na mesma data, quita a fatura e não mexe no saldo da conta", ()=>{
+  const txs=[T_("c1","2026-11-10",2098.79,"despesa","mc","Mercado"),T_("a","2026-12-01",1000,"despesa","cc","Outros","Mastercard"),T_("b","2026-12-15",1098.79,"despesa","cc","Transferência","Mastercard")];
+  let n=0;const dep=ligarAoCartao(txs,pagamentosSoltos([CC,MC],txs,"mc"),MC,[CC,MC],()=>"n"+(++n));
+  assert.equal(faturasCartao(MC,txs,"2026-12-31").faturas[0].restante,2098.79);
+  assert.equal(faturasCartao(MC,dep,"2026-12-31").faturas[0].restante,0);
+  assert.equal(saldoBanco(CC,dep),saldoBanco(CC,txs));
+  assert.deepEqual(dep.filter(t=>t.bancoId==="mc"&&t.tipo==="receita").map(t=>[t.data,t.valor,t.descricao]).sort(),[["2026-12-01",1000,"Pagamento fatura ← CommBank"],["2026-12-15",1098.79,"Pagamento fatura ← CommBank"]]);
+  assert.equal(new Set(dep.map(t=>t.id)).size,dep.length);
+  assert.deepEqual(pagamentosSoltos([CC,MC],dep,"mc"),[]);
 });

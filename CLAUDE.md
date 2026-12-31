@@ -450,3 +450,9 @@ Caso real (10/08/2026): a trava anti-base64 foi commitada em `89b1499` e reporta
 - `perfil.gastoFora[]` = nomes das categorias fora da média (`gastoMedio(...,fora)`). Achado com dado real do Leo: média de A$ 12.773,84/mês com "Visa" (3.385,47) e "Aquisiçao de bens" (1.965,90) repetidas para sempre; a previsão de 12 meses dava −71 mil.
 - O app só AVISA "só em setembro: pode ser gasto único"; nunca desmarca sozinho.
 - `porCategoria` = só as marcadas (usada no cenário); `todas` = lista completa da tela.
+
+## Cartão pago aos poucos — 31/12/2026
+
+- **Toda `receita` no cartão abate a fatura** (`totalPagoFatura`), qualquer categoria. Antes só valia "Pagamento de fatura": a transferência feita na aba Bancos baixava o "Usado" e deixava a fatura aberta. `faturasCartao` (calc.mjs) é a conta da aba Cartão e bate com `preverSaldo` (há teste); saldo inicial entra nas duas.
+- Card "Já paguei e a fatura continua aberta" (`ConferirCartao`): `pagamentosSoltos` só SUGERE saídas sem entrada no cartão; `ligarAoCartao` age no que o usuário marcou (as duas pontas com o mesmo `pagamentoFaturaId`). "Visa" sozinho nunca é tratado como cartão: no perfil do Leo é a categoria do visto.
+- Acerto pelo saldo do banco só no sentido "o app cobra a mais" (receita no cartão, categoria interna). Se o banco cobra mais, faltam compras: o app avisa e não lança nada.

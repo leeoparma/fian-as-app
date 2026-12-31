@@ -2,7 +2,7 @@ import { useState, useEffect, useMemo, useRef, useCallback, Component } from "re
 // Matemática pura extraída para src/calc.mjs — testada por tests/calc.test.mjs (GitHub Actions)
 import {
   CAT_INTERNAS, INDICES_RATE,
-  _clampDia, _ymdC, _ddmm, faturaDeCompra, vencimentoDe, faturaAbertaHoje,
+  _clampDia, _ymdC, _ddmm,
   calcRFAnual, calcValorAtualRF, calcValorAtualRFHistorico, mesclarIPCAcomPrevia, calcImpostoBR, calcImpostoAU,
   aporteMedio, totalProventoAgendado, diasAte,
   totaisTransacoes, totalSuper, resumoSuper, resumoIncolink, resumoDividendos, converterEmSuper, desfazerSuper, saldoBanco as saldoBancoCalc, parcelaValor, parcelaData,
@@ -13,7 +13,7 @@ import {
   validaInvestimento, corretagemDeCompra, valorAplicado, validaProvento, backfillVinculoProvento, mesDe, mesKeyDe,
   resumoProventos, yieldCarteira, sanitizaFontes, marcaFonteLegado, limpaDyDeFonteDuvidosa, addDias, montarAgendaPush, pendentesRecorrencia,
   compraAcao, vendaAcao, pendentesRecorrenciaSW, relatorioMensal, compararMeses, serieGastoAcumulado, extratoComSaldo,
-  totalPagoFatura, calcFaturaPagamentos, posicaoRV,
+  faturasCartao, pagamentosSoltos, ligarAoCartao, posicaoRV,
 rentabilidadeRF, serieRentabilidadeRF, composicaoAcoes,
 rentabilidadeAcoesDesdeInicio, rentabilidadeAcoes,
 isRFAtivo,
@@ -21,7 +21,7 @@ calcValorLiquidoRF,
 grahamDefensivo, numeroGraham, precoTetoBazin, checklistBuyAndHold, CHECKLIST_PADRAO, cagrLucro,
 filtraFii, FII_PADRAO, serieRendimentosFii, resumoRendimentosFii, serieRecortada, coberturaFfoFii,
 } from "./calc.mjs";
-import {decodificar,parseOFX,parseCSV,parsePDF,montarLinhas,criarApelidos,casarRecorrencias,acharRegra,regraCasa,salvarRegra,categorizarItens,textoDeRegra,sugerirBanco,conciliar,acharIgual,aplicarImportacao,acharOutraPonta} from "./extrato.mjs";
+import {decodificar,parseOFX,parseCSV,parsePDF,montarLinhas,criarApelidos,casarRecorrencias,acharRegra,regraCasa,salvarRegra,categorizarItens,textoDeRegra,sugerirBanco,conciliar,acharIgual,aplicarImportacao,acharOutraPonta,lerValor} from "./extrato.mjs";
 import {criarSync,mesclar3} from "./sync.mjs";
 import pdfUrl from "pdfjs-dist/legacy/build/pdf.min.mjs?url";
 import pdfWorkerUrl from "pdfjs-dist/legacy/build/pdf.worker.min.mjs?url";
@@ -5116,6 +5116,54 @@ function AnaliseTab({data,setData,investimentos:investimentosTodos,profileId,mar
 // ── Ciclo de fatura de cartão (datas testadas isolado, 14/14) ────────────────
 // helpers de ciclo de fatura → src/calc.mjs
 
+// Fatura em aberto que já foi paga: 1) liga ao cartão os pagamentos que saíram da
+// conta e não chegaram nele; 2) o que ainda sobrar, acerta pelo saldo do banco.
+function ConferirCartao({data,setData,currency,cartoes}){
+  const [cid,setCid]=useState(""),[busca,setBusca]=useState(""),[sel,setSel]=useState([]),[real,setReal]=useState(""),[antes,setAntes]=useState(null),[aviso,setAviso]=useState("");
+  const b=cartoes.find(c=>c.id===cid)||cartoes[0],hojeStr=hojeLocal();
+  if(!b)return null;
+  const soltos=pagamentosSoltos(data.bancos,data.transacoes,b.id,busca),marc=sel.filter(x=>data.transacoes.some(t=>t.id===x.t.id)),ehMarc=id=>marc.some(x=>x.t.id===id),lista=[...marc.filter(x=>!soltos.some(y=>y.t.id===x.t.id)),...soltos.slice(0,60)]; // marcado fica visível mesmo se a busca mudar
+  const deve=faturasCartao(b,data.transacoes,hojeStr).deveHoje,r=real.trim()===""?null:lerValor(real),dif=Number.isFinite(r)?Math.round((deve-r)*100)/100:null;
+  const nomeB=id=>data.bancos.find(x=>x.id===id)?.nome||"sem conta",zera=()=>{setSel([]);setBusca("");setReal("");};
+  function ligar(){
+    const ids=new Set(marc.flatMap(x=>[x.t.id,x.par?.id]).filter(Boolean)),novos=[],prox=()=>{const i=uid();novos.push(i);return i;};
+    const orig=data.transacoes.filter(t=>ids.has(t.id));
+    const dep=ligarAoCartao(data.transacoes,marc,b,data.bancos,prox),mud=new Map(dep.filter(t=>ids.has(t.id)).map(t=>[t.id,t])),cria=dep.slice(data.transacoes.length);
+    setData(d=>({...d,transacoes:[...d.transacoes.map(t=>mud.get(t.id)||t),...cria]}));
+    setAntes({orig,cria:cria.map(t=>t.id)});setAviso(`${marc.length} pagamento${marc.length>1?"s ligados":" ligado"} ao ${b.nome}.`);zera();
+  }
+  function acertar(){
+    const t={id:uid(),tipo:"receita",descricao:`Acerto de saldo ${b.nome}`,valor:dif,categoria:"Pagamento de fatura",data:hojeStr,bancoId:b.id};
+    setData(d=>({...d,transacoes:[...d.transacoes,t]}));setAntes({orig:[],cria:[t.id]});setAviso(`Acerto de ${fmtM(dif,currency)} lançado no ${b.nome}.`);zera();
+  }
+  function desfazer(){
+    const o=new Map(antes.orig.map(t=>[t.id,t])),c=new Set(antes.cria);
+    setData(d=>({...d,transacoes:d.transacoes.filter(t=>!c.has(t.id)).map(t=>o.get(t.id)||t)}));setAntes(null);setAviso("Desfeito.");
+  }
+  const p={fontSize:12,color:D.text3,lineHeight:1.5,margin:"0 0 8px"};
+  return <Card>
+    <p style={{fontSize:14,fontWeight:700,color:D.text,marginBottom:4}}>🔎 Já paguei e a fatura continua aberta</p>
+    {cartoes.length>1&&<label style={{fontSize:12,color:D.text3,display:"block",marginBottom:8}}>Cartão<select value={b.id} onChange={e=>{setCid(e.target.value);zera();setAviso("");}} style={{marginTop:4}}>{cartoes.map(c=><option key={c.id} value={c.id}>{c.nome}</option>)}</select></label>}
+    {aviso&&<p style={{...p,color:D.green}}>✓ {aviso} {antes&&<button onClick={desfazer} style={{border:"none",background:"none",color:D.blue,cursor:"pointer",fontSize:12,textDecoration:"underline",padding:0}}>Desfazer</button>}</p>}
+    <p style={{fontSize:13,fontWeight:700,color:D.text2,margin:"8px 0 4px"}}>1. Pagamentos que não chegaram no cartão</p>
+    <p style={p}>Saídas de uma conta que parecem pagamento do {b.nome}, mas não abateram a fatura. Marque só as que são. Elas deixam de contar como gasto, e o saldo da conta não muda.</p>
+    <input value={busca} onChange={e=>setBusca(e.target.value)} placeholder="Não apareceu? Busque por nome ou valor" aria-label="Buscar pagamento" style={{marginBottom:6}}/>
+    {lista.length===0?<p style={p}>{busca?"Nada encontrado.":"Nenhum pagamento suspeito encontrado."}</p>:<div style={{maxHeight:260,overflowY:"auto",marginBottom:8}}>
+      {lista.map(x=>{const{t,par}=x;return<label key={t.id} style={{display:"flex",alignItems:"center",gap:8,padding:"6px 0",borderBottom:`1px solid ${D.border}`,fontSize:12,cursor:"pointer"}}>
+        <input type="checkbox" checked={ehMarc(t.id)} onChange={()=>setSel(s=>s.some(y=>y.t.id===t.id)?s.filter(y=>y.t.id!==t.id):[...s,x])} style={{width:18,height:18,flexShrink:0}}/>
+        <span style={{flex:1,minWidth:0,color:D.text2,overflowWrap:"anywhere"}}>{t.descricao||"(sem descrição)"}<br/><span style={{color:D.text3,fontSize:11}}>{dBRcurta(t.data)} · {nomeB(t.bancoId)} · {t.categoria}{par?" · já tem a entrada no cartão":""}</span></span>
+        <b style={{color:D.text,whiteSpace:"nowrap"}}>{fmtM(t.valor,currency)}</b></label>;})}
+      {soltos.length>60&&<p style={p}>Mostrando 60 de {soltos.length}. Use a busca.</p>}</div>}
+    {marc.length>0&&<Btn onClick={ligar} color={D.purple}>Ligar ao cartão ({marc.length}) · {fmtM(marc.reduce((a,x)=>a+x.t.valor,0),currency)}</Btn>}
+    <p style={{fontSize:13,fontWeight:700,color:D.text2,margin:"14px 0 4px"}}>2. Conferir com o app do banco</p>
+    <p style={p}>Pelo app, hoje {deve>=0?<>você deve <b style={{color:D.text}}>{fmtM(deve,currency)}</b> no {b.nome}</>:<>você tem <b style={{color:D.green}}>{fmtM(-deve,currency)}</b> de crédito no {b.nome}</>}. Quanto o site do banco mostra?</p>
+    <input inputMode="decimal" value={real} onChange={e=>setReal(e.target.value)} placeholder="Quanto você deve no cartão hoje" aria-label="Dívida real do cartão"/>
+    {dif!==null&&<div style={{marginTop:8}}>{dif===0?<p style={{...p,color:D.green}}>✓ Bateu com o banco.</p>:dif<0?<p style={p}>O banco mostra <b style={{color:D.red}}>{fmtM(-dif,currency)} a mais</b>. Faltam compras lançadas no cartão, então não há o que acertar aqui: importe o extrato dele ou lance o que falta.</p>:<>
+      <p style={p}>O app cobra <b style={{color:D.gold}}>{fmtM(dif,currency)} a mais</b>. O mais provável são pagamentos antigos que nunca foram lançados (confira também se não há compra repetida). O acerto abate esse valor da fatura mais antiga, sem mexer em nenhuma conta.</p>
+      {soltos.length>0&&!busca&&<p style={{...p,color:D.gold}}>Antes, veja a lista do passo 1: se um deles for pagamento do cartão, ligue primeiro. Senão ele continua contando como gasto.</p>}
+      <Btn onClick={acertar} color={D.purple}>Acertar {fmtM(dif,currency)}</Btn></>}</div>}
+  </Card>;
+}
 function CartaoTab({data,setData,currency,mes}){
   const hojeStr=hojeLocal();
   const [histAberto,setHistAberto]=useState({});
@@ -5127,27 +5175,10 @@ function CartaoTab({data,setData,currency,mes}){
     const txs=data.transacoes.filter(t=>t.bancoId===b.id);
     const gastoMes=txs.filter(t=>t.tipo==="despesa"&&mesDe(t.data)===mesKeyDe(ANO_ATUAL,mes)).reduce((a,x)=>a+x.valor,0);
     const futuras=txs.filter(t=>t.tipo==="despesa"&&t.parceladoId&&t.data>hojeStr).reduce((a,x)=>a+x.valor,0);
-    const diaFecha=b.diaFecha||null, diaVence=b.diaVence||null;
-    let faturas=null, creditoDisponivel=0;
-    if(diaFecha){
-      const grupos={};
-      txs.filter(t=>t.tipo==="despesa").forEach(t=>{const k=_ymdC(faturaDeCompra(diaFecha,t.data));(grupos[k]=grupos[k]||[]).push(t);});
-      const abertaK=_ymdC(faturaAbertaHoje(diaFecha,new Date()));
-      if(!grupos[abertaK]) grupos[abertaK]=[];
-      const faturasBrutas=Object.keys(grupos).sort().map(k=>{
-        const fechaDate=new Date(k+"T00:00:00");
-        const venceDate=diaVence?vencimentoDe(fechaDate,diaFecha,diaVence):null;
-        const total=grupos[k].reduce((a,x)=>a+x.valor,0);
-        const status=k<abertaK?"anterior":k===abertaK?"aberta":"futura";
-        return {k,fechaDate,venceDate,total,itens:grupos[k].slice().sort((a,b)=>a.data.localeCompare(b.data)),status};
-      });
-      // Pagamentos abatem em cascata: fechada mais antiga → aberta → crédito (calc.mjs, testado)
-      const totalPago=totalPagoFatura(data.transacoes,b.id);
-      const calc=calcFaturaPagamentos(faturasBrutas,totalPago);
-      faturas=calc.porFatura;
-      creditoDisponivel=calc.creditoDisponivel;
-    }
-    return {b,saldo,limite,usado,disp,pct,gastoMes,futuras,diaFecha,diaVence,faturas,creditoDisponivel};
+    // Toda entrada no cartão abate, da fatura mais antiga para a aberta (calc.mjs, testado)
+    const diaFecha=b.diaFecha||null, diaVence=b.diaVence||null, {faturas,credito:creditoDisponivel}=faturasCartao(b,data.transacoes,hojeStr);
+    const pagos=txs.filter(t=>t.tipo==="receita").sort((x,y)=>y.data.localeCompare(x.data));
+    return {b,saldo,limite,usado,disp,pct,gastoMes,futuras,diaFecha,diaVence,faturas,creditoDisponivel,pagos};
   });
   const totLimite=cartoes.reduce((a,c)=>a+c.limite,0);
   const totUsado=cartoes.reduce((a,c)=>a+c.usado,0);
@@ -5171,7 +5202,7 @@ function CartaoTab({data,setData,currency,mes}){
   return <div style={{display:"flex",flexDirection:"column",gap:"1rem"}}>
     <Card>
       <p style={{fontSize:14,fontWeight:700,color:D.text,marginBottom:4}}>💳 Cartões</p>
-      <p style={{fontSize:11,color:D.text3,lineHeight:1.5}}>Calculado dos seus lançamentos. Um banco aparece aqui quando você o marca como <b>Cartão de crédito</b> (na aba Bancos → editar → Tipo). Você lança compra por compra — sem fatura fechada. Pagamentos abatem a fatura fechada mais antiga primeiro, depois a aberta; o que sobrar vira crédito para a próxima.</p>
+      <p style={{fontSize:11,color:D.text3,lineHeight:1.5}}>Calculado dos seus lançamentos. Um banco aparece aqui quando você o marca como <b>Cartão de crédito</b> (na aba Bancos → editar → Tipo). Você lança compra por compra — sem fatura fechada. Pode pagar <b>aos poucos e antes do vencimento</b>: toda entrada no cartão (pagamento, transferência, estorno) abate a fatura mais antiga primeiro, depois a aberta; o que sobrar vira crédito para a próxima.</p>
     </Card>
 
     {cartoes.length===0
@@ -5197,14 +5228,20 @@ function CartaoTab({data,setData,currency,mes}){
               const futuras=c.faturas.filter(f=>f.status==="futura");
               const anteriores=c.faturas.filter(f=>f.status==="anterior").reverse();
               const exp=histAberto[c.b.id];
+              const devendo=anteriores.filter(f=>f.restante>0).reverse(),venceu=f=>!!f.venceDate&&_ymdC(f.venceDate)<hojeStr;
               return <div style={{marginTop:10,paddingTop:8,borderTop:`1px solid ${D.border}`}}>
+                {devendo.length>0&&<div style={{background:D.bg3,border:`1px solid ${venceu(devendo[0])?D.red:D.gold}66`,borderRadius:8,padding:"8px 10px",marginBottom:8}}>
+                  {devendo.map(f=><div key={f.k} style={{display:"flex",justifyContent:"space-between",gap:8,fontSize:12,padding:"2px 0"}}>
+                    <span style={{color:D.text2}}>Fechada em {_ddmm(f.fechaDate)}{f.venceDate?` · ${venceu(f)?"venceu":"vence"} ${_ddmm(f.venceDate)}`:""}{f.pago>0?` · pago ${fmtM(f.pago,currency)}`:""}</span>
+                    <b style={{color:venceu(f)?D.red:D.gold,whiteSpace:"nowrap"}}>falta {fmtM(f.restante,currency)}</b></div>)}
+                </div>}
                 {aberta&&<div style={{background:D.bg3,borderRadius:8,padding:"8px 10px",marginBottom:8}}>
                   <div style={{display:"flex",justifyContent:"space-between",alignItems:"baseline"}}>
                     <span style={{fontSize:11,color:D.text3,fontWeight:600}}>FATURA ABERTA</span>
-                    <span style={{fontSize:18,fontWeight:800,color:D.gold}}>{fmtM(aberta.total,currency)}</span>
+                    <span style={{fontSize:18,fontWeight:800,color:aberta.restante>0?D.gold:D.green}}>{fmtM(aberta.restante,currency)}</span>
                   </div>
                   <p style={{margin:"2px 0 0",fontSize:11,color:D.text3}}>fecha {_ddmm(aberta.fechaDate)}{aberta.venceDate?` · vence ${_ddmm(aberta.venceDate)}`:""}</p>
-                  {aberta.pago>0&&<p style={{margin:"4px 0 0",fontSize:11}}>{aberta.restante<=0?<span style={{color:D.green,fontWeight:700}}>✓ Paga</span>:<><span style={{color:D.text3}}>pago {fmtM(aberta.pago,currency)} · falta </span><span style={{color:D.gold,fontWeight:700}}>{fmtM(aberta.restante,currency)}</span></>}</p>}
+                  {aberta.pago>0&&<p style={{margin:"4px 0 0",fontSize:11}}><span style={{color:D.text3}}>compras {fmtM(aberta.total,currency)} · já pago {fmtM(aberta.pago,currency)}</span>{aberta.restante<=0&&<span style={{color:D.green,fontWeight:700}}> ✓ Paga</span>}</p>}
                 </div>}
                 {futuras.length>0&&<div style={{marginBottom:6}}>
                   <p style={{margin:"0 0 4px",fontSize:11,color:D.text3,fontWeight:600}}>Próximas faturas</p>
@@ -5228,6 +5265,8 @@ function CartaoTab({data,setData,currency,mes}){
                 </>}
               </div>;
             })()}
+            {c.pagos.length>0&&<details style={{marginTop:6}}><summary style={{cursor:"pointer",fontSize:11,color:D.blue}}>Entradas no cartão ({c.pagos.length}) · {fmtM(c.pagos.reduce((a,t)=>a+t.valor,0),currency)}</summary>
+              <div style={{maxHeight:180,overflowY:"auto"}}>{c.pagos.map(t=><div key={t.id} style={{display:"flex",justifyContent:"space-between",gap:8,fontSize:11,padding:"3px 0",borderBottom:`1px solid ${D.border}`}}><span style={{color:D.text3}}>{dBRcurta(t.data)} · {t.descricao}</span><span style={{color:D.green,whiteSpace:"nowrap"}}>{fmtM(t.valor,currency)}</span></div>)}</div></details>}
             {!c.diaFecha&&<p style={{margin:"8px 0 0",fontSize:11,color:D.text3,lineHeight:1.4}}>💡 Configure <b>fecha dia</b> e <b>vence dia</b> na aba Bancos (editar este cartão) para ver as faturas por ciclo.</p>}
             <div style={{display:"flex",justifyContent:"space-between",flexWrap:"wrap",gap:8,fontSize:11,color:D.text3,marginTop:10,paddingTop:8,borderTop:`1px solid ${D.border}`}}>
               <span>Gasto no mês: <b style={{color:D.text2}}>{fmtM(c.gastoMes,currency)}</b></span>
@@ -5247,6 +5286,7 @@ function CartaoTab({data,setData,currency,mes}){
           </div>
           <Btn onClick={doPagarFatura} color={D.purple}>Pagar</Btn>
         </Card>}
+        <ConferirCartao data={data} setData={setData} currency={currency} cartoes={cartoes.map(c=>c.b)}/>
       </>}
 
     {faturasAntigas.length>0&&<Card>

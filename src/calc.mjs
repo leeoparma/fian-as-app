@@ -31,7 +31,10 @@ export function faturaAbertaHoje(diaFecha,hojeD){const h=new Date(hojeD);h.setHo
 
 // Soma paga de fatura de um cartão específico (perna "receita" do pagamento, ver App.jsx doPagarFatura)
 export function totalPagoFatura(transacoes,cartaoId){
-  return (transacoes||[]).filter(t=>t&&t.tipo==="receita"&&t.categoria==="Pagamento de fatura"&&t.bancoId===cartaoId).reduce((a,t)=>a+(t.valor||0),0);
+  // Qualquer entrada no cartão diminui a dívida: pagamento, transferência ou estorno.
+  // Até 31/12/2026 só contava a categoria "Pagamento de fatura", e a transferência
+  // feita na aba Bancos baixava o "Usado" mas deixava a fatura em aberto.
+  return (transacoes||[]).filter(t=>t&&t.tipo==="receita"&&t.bancoId===cartaoId).reduce((a,t)=>a+(t.valor||0),0);
 }
 // Abatimento em cascata: quita a fatura fechada mais antiga não paga primeiro, excedente abate a
 // aberta, sobra vira crédito para a próxima. `faturas` deve vir ordenada (mais antiga → mais nova,
@@ -118,6 +121,58 @@ export function totaisTransacoes(txs){
   return {receitas,despesas};
 }
 // Saldo de um banco: inicial + receitas − despesas (das transações vinculadas a ele)
+// ── Cartão pago aos poucos, antes do vencimento (31/12/2026) ─────────────────
+// Faturas de um cartão, com o que já foi pago. O saldo inicial segue a mesma regra
+// de preverSaldo: positivo é crédito, negativo é dívida somada à fatura aberta.
+// deveHoje = o que o banco mostraria hoje (parcela futura ainda não entrou).
+export function faturasCartao(b,transacoes,hojeStr){
+  const txs=(transacoes||[]).filter(t=>t&&t.data&&t.bancoId===b.id),c2=v=>Math.round((+v||0)*100)/100;
+  const deveHoje=c2(-saldoBanco(b,txs.filter(t=>t.data<=hojeStr)));
+  if(!b.diaFecha)return{faturas:null,credito:0,deveHoje};
+  const grupos={},abertaK=_ymdC(faturaAbertaHoje(b.diaFecha,new Date(hojeStr+"T00:00:00")));grupos[abertaK]=[];
+  for(const t of txs)if(t.tipo==="despesa"){const k=_ymdC(faturaDeCompra(b.diaFecha,t.data));(grupos[k]=grupos[k]||[]).push(t);}
+  const ini=+b.saldoInicial||0;
+  const brutas=Object.keys(grupos).sort().map(k=>{
+    const fechaDate=new Date(k+"T00:00:00"),venceDate=b.diaVence?vencimentoDe(fechaDate,b.diaFecha,b.diaVence):null;
+    return{k,fechaDate,venceDate,itens:grupos[k].slice().sort((x,y)=>x.data.localeCompare(y.data)),status:k<abertaK?"anterior":k===abertaK?"aberta":"futura",
+      total:c2(grupos[k].reduce((a,x)=>a+(+x.valor||0),0)+(k===abertaK&&ini<0?-ini:0))};
+  });
+  const r=calcFaturaPagamentos(brutas,c2(totalPagoFatura(txs,b.id)+Math.max(0,ini)));
+  return{faturas:r.porFatura.map(f=>({...f,pago:c2(f.pago)})),credito:r.creditoDisponivel,deveHoje};
+}
+// Saídas de uma conta que parecem pagamento do cartão, mas não chegaram nele.
+// Sem `busca`: só as suspeitas (nome do cartão, "credit card", "fatura"…, ou uma
+// entrada de mesmo valor no cartão em até 3 dias). Com `busca`: qualquer saída que
+// tenha o texto ou o valor. `par` = entrada que já existe no cartão (não repetir).
+export function pagamentosSoltos(bancos,transacoes,cartaoId,busca=""){
+  const norm=s=>" "+String(s||"").normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase().replace(/[^a-z0-9]+/g," ").trim()+" ";
+  const cartoes=new Set((bancos||[]).filter(b=>b.tipo==="cartão").map(b=>b.id)),cent=v=>Math.round((+v||0)*100);
+  const nome=norm((bancos||[]).find(b=>b.id===cartaoId)?.nome),q=norm(busca).trim(),num=String(busca).trim().match(/^(\d{1,3}(?:[.,]?\d{3})*|\d+)(?:[.,](\d{1,2}))?$/),qv=num?cent(num[1].replace(/[.,]/g,"")+"."+(num[2]||"0")):null;
+  const txs=(transacoes||[]).filter(t=>t&&t.data),interna=t=>CAT_INTERNAS.includes(t.categoria);
+  const entradas=txs.filter(t=>t.tipo==="receita"&&!t.transfId&&!t.pagamentoFaturaId),usadas=new Set(),out=[];
+  const acha=(t,ok)=>entradas.filter(r=>!usadas.has(r.id)&&ok(r)&&cent(r.valor)===cent(t.valor)&&Math.abs(_diaN(r.data)-_diaN(t.data))<=3)
+    .sort((x,y)=>Math.abs(_diaN(x.data)-_diaN(t.data))-Math.abs(_diaN(y.data)-_diaN(t.data)))[0];
+  for(const t of txs.filter(t=>t.tipo==="despesa"&&!cartoes.has(t.bancoId)&&!t.transfId&&!t.pagamentoFaturaId).sort((x,y)=>x.data.localeCompare(y.data))){
+    const noCartao=acha(t,r=>cartoes.has(r.bancoId));
+    if(noCartao){usadas.add(noCartao.id);if(noCartao.bancoId!==cartaoId||(interna(t)&&interna(noCartao)))continue;} // já está certo, ou é de outro cartão
+    else if(t.categoria==="Transferência"){const outra=acha(t,r=>!cartoes.has(r.bancoId)&&r.categoria==="Transferência");if(outra){usadas.add(outra.id);continue;}} // foi para outra conta sua
+    const texto=norm(t.descricao)+norm(t.origem);
+    const suspeita=!!noCartao||t.categoria==="Pagamento de fatura"||(nome.trim().length>2&&nome.trim()!=="visa"&&texto.includes(nome))||/ (mastercard|credit card|card payment|visa card|visa credit|cartao de credito|cartao|fatura) /.test(texto);
+    if(q?texto.includes(q)||(qv!==null&&qv===cent(t.valor)):suspeita)out.push({t,par:noCartao||null});
+  }
+  return out.reverse();
+}
+// Liga as saídas escolhidas ao cartão: a saída vira "Pagamento de fatura" (deixa de
+// contar como gasto) e a entrada no cartão é criada, ou aproveitada se já existe.
+export function ligarAoCartao(transacoes,soltos,cartao,bancos,novoId){
+  const muda=new Map(),novas=[];
+  for(const {t,par} of soltos){
+    const pag=novoId();muda.set(t.id,pag);
+    if(par)muda.set(par.id,pag);
+    else novas.push({id:novoId(),tipo:"receita",descricao:`Pagamento fatura ← ${(bancos||[]).find(b=>b.id===t.bancoId)?.nome||"conta"}`,valor:t.valor,categoria:"Pagamento de fatura",data:t.data,bancoId:cartao.id,pagamentoFaturaId:pag});
+  }
+  return[...(transacoes||[]).map(t=>muda.has(t.id)?{...t,categoria:"Pagamento de fatura",pagamentoFaturaId:muda.get(t.id)}:t),...novas];
+}
 export function saldoBanco(b,transacoes){
   const txs=(transacoes||[]).filter(t=>t.bancoId===b.id);
   return(b.saldoInicial||0)+txs.filter(t=>t.tipo==="receita").reduce((a,x)=>a+x.valor,0)-txs.filter(t=>t.tipo==="despesa").reduce((a,x)=>a+x.valor,0);
