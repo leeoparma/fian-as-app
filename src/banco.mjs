@@ -26,6 +26,21 @@ export function semelhanca(app,b){
   if(ehNum(app.aplicado)&&app.aplicado>0&&ehNum(b.aplicado)&&b.aplicado>0){const r=Math.abs(app.aplicado-b.aplicado)/b.aplicado;if(r<=0.005)p+=3;else if(r>0.2)p-=2;}
   return p;
 }
+// Campo a campo: o que bate e o que difere entre o cadastro e o banco.
+const txTaxa=t=>!t?null:t.modo==="pct"?`${String(t.v).replace(".",",")}% ${t.ind}`:t.modo?(t.ind==="Prefixado"?`${String(t.v).replace(".",",")}% ao ano`:`${t.ind} + ${String(t.v).replace(".",",")}%`):t.ind;
+export function campos(app,b){
+  const ta=taxaApp(app),tb=taxaBanco(b),out=[],pr=(campo,a,x,ok)=>out.push({campo,app:a,banco:x,ok});
+  if(ehNum(app.aplicado)&&ehNum(b.aplicado)&&b.aplicado>0)pr("valor aplicado",app.aplicado,b.aplicado,Math.abs(app.aplicado-b.aplicado)/b.aplicado<=0.005);
+  if(data(app.data)&&data(b.inicio))pr("data da compra",app.data,b.inicio,dias(app.data,b.inicio)<=3);
+  if(data(app.vencimento)&&data(b.vencimento))pr("vencimento",app.vencimento,b.vencimento,dias(app.vencimento,b.vencimento)<=3);
+  if(tb?.modo)pr("taxa",txTaxa(ta),txTaxa(tb),ta.ind===tb.ind&&ta.modo===tb.modo&&Math.abs(ta.v-tb.v)<=0.011);
+  return out;
+}
+// Parece o mesmo, com algum campo diferente: precisa do valor aplicado mais um, ou data e taxa.
+function pareceMesmo(a,b){
+  const c=campos(a,b),ok=n=>c.some(x=>x.campo===n&&x.ok),n=c.filter(x=>x.ok).length;
+  return n>=2&&(ok("valor aplicado")||(ok("data da compra")&&ok("taxa")))?n:0;
+}
 export const MINIMO=5; // taxa igual sozinha (3) não basta: vários CDBs têm a mesma
 export function compararRF(ativos,investimentos){
   // tipo ausente entra: melhor mostrar a mais do que sumir com um CDB em silêncio
@@ -35,6 +50,12 @@ export function compararRF(ativos,investimentos){
   op.sort((x,y)=>y.s-x.s||x.d-y.d);
   const ua=new Set(),ub=new Set(),pares=[];
   for(const o of op){if(ua.has(o.i)||ub.has(o.j))continue;ua.add(o.i);ub.add(o.j);const a=ativos[o.i],b=banco[o.j];pares.push({app:a,banco:b,dif:c2(vBanco(b)-a.valor),semBruto:!ehNum(b.bruto)});}
+  const op2=[];
+  (ativos||[]).forEach((a,i)=>{if(!ua.has(i))banco.forEach((b,j)=>{if(ub.has(j))return;const n=pareceMesmo(a,b);if(n)op2.push({i,j,n,d:Math.abs(a.valor-vBanco(b))});});});
+  op2.sort((x,y)=>y.n-x.n||x.d-y.d);
+  for(const o of op2){if(ua.has(o.i)||ub.has(o.j))continue;ua.add(o.i);ub.add(o.j);const a=ativos[o.i],b=banco[o.j];pares.push({app:a,banco:b,dif:c2(vBanco(b)-a.valor),semBruto:!ehNum(b.bruto)});}
+  // O dado do banco costuma ser da véspera (às vezes de sexta): até ~2 dias de juros não é erro.
+  for(const p of pares){p.difere=campos(p.app,p.banco).filter(x=>!x.ok);p.normal=Math.abs(p.dif)<=Math.max(1,vBanco(p.banco)*0.0012);}
   pares.sort((x,y)=>Math.abs(y.dif)-Math.abs(x.dif));
   const soma=l=>c2(l.reduce((t,v)=>t+v,0));
   return{pares,soApp:(ativos||[]).filter((_,i)=>!ua.has(i)),soBanco:banco.filter((_,j)=>!ub.has(j)),difPares:soma(pares.map(p=>p.dif)),

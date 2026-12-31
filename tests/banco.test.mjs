@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {compararRF,semelhanca,taxaBanco,taxaApp} from "../src/banco.mjs";
+import {compararRF,campos,semelhanca,taxaBanco,taxaApp} from "../src/banco.mjs";
 import {responder} from "../api/bancos.mjs";
 const IT="item-aaaa-1111",ENV={BANCOS_USER_ID:"leo",PLUGGY_CLIENT_ID:"cid",PLUGGY_CLIENT_SECRET:"SEGREDO",PLUGGY_ITEMS:IT};
 const R=(st,j)=>({ok:st<400,status:st,json:async()=>j});
@@ -48,7 +48,7 @@ test("taxa: %CDI, IPCA+, prefixado e índice desconhecido", ()=>{
   assert.deepEqual(taxaApp({indice:"IPCA",rfTipo:"spread",taxaRF:"6"}),{ind:"IPCA",modo:"soma",v:6});
 });
 test("compararRF: diferença = bruto do banco menos app, maior primeiro; sobras aparecem dos dois lados", ()=>{
-  const r=compararRF([A("a",1100),A("b",2000,{aplicado:1900,data:"2026-03-01"}),A("outro",50,{indice:"IPCA",rfTipo:"soma",taxaRF:6})],[B("x",1101.25),B("y",1990,{aplicado:1900,inicio:"2026-03-02"}),B("z",300,{taxa:120})]);
+  const r=compararRF([A("a",1100),A("b",2000,{aplicado:1900,data:"2026-03-01"}),A("outro",50,{indice:"IPCA",rfTipo:"soma",taxaRF:6,aplicado:48,data:"2026-08-01"})],[B("x",1101.25),B("y",1990,{aplicado:1900,inicio:"2026-03-02"}),B("z",300,{taxa:120})]);
   assert.deepEqual(r.pares.map(p=>[p.app.id,p.banco.id,p.dif]),[["b","y",-10],["a","x",1.25]]);
   assert.deepEqual([r.soApp.map(x=>x.id),r.soBanco.map(x=>x.id)],[["outro"],["z"]]);
   assert.equal(r.difPares,-8.75);assert.equal(r.totalApp,3150);assert.equal(r.totalBanco,3391.25);
@@ -73,4 +73,21 @@ test("compararRF: índice diferente nunca casa, e um ativo do app não casa com 
   assert.equal(semelhanca(A("a",1,{indice:"SELIC",pctIndice:100}),B("x",1,{taxa:100})),null);
   const r=compararRF([A("a",1100)],[B("x",1100),B("y",1101)]);
   assert.equal(r.pares.length,1);assert.deepEqual(r.soBanco.map(x=>x.id),["y"]);
+});
+
+test("compararRF: cadastro com um campo errado casa e diz qual é", ()=>{
+  const r=compararRF([A("c6",2914.55,{aplicado:2409,data:"2025-08-06",vencimento:"2027-08-08"}),A("com",7612.92,{aplicado:7457,data:"2026-11-03",pctIndice:100})],
+    [B("x",2913.04,{aplicado:2409,inicio:"2025-08-06",vencimento:"2027-07-27"}),B("y",7608.87,{aplicado:7457,inicio:"2026-11-03",taxa:104.5})]);
+  assert.deepEqual(r.pares.map(p=>[p.app.id,p.banco.id,p.dif,p.normal,p.difere.map(d=>[d.campo,d.app,d.banco])]),
+    [["com","y",-4.05,true,[["taxa","100% CDI","104,5% CDI"]]],["c6","x",-1.51,true,[["vencimento","2027-08-08","2027-07-27"]]]]);
+});
+test("compararRF: taxa e vencimento iguais com valor e data diferentes são dois CDBs, não um", ()=>{
+  const r=compararRF([A("a",1100,{vencimento:"2028-01-05",data:"2025-01-05",aplicado:5000,pctIndice:101.5})],[B("x",1100,{vencimento:"2028-01-05",taxa:101.5,aplicado:900})]);
+  assert.equal(r.pares.length,0);
+  assert.equal(compararRF([A("a",1100,{data:"2024-01-05",pctIndice:90})],[B("x",1100)]).pares.length,0); // só o valor aplicado
+});
+test("compararRF: casamento exato tem prioridade sobre o parecido; diferença grande não é normal", ()=>{
+  const r=compararRF([A("ruim",1000,{pctIndice:90}),A("bom",1000)],[B("x",1003)]);
+  assert.deepEqual([r.pares[0].app.id,r.pares[0].normal,r.soApp.map(a=>a.id)],["bom",false,["ruim"]]);
+  assert.deepEqual(campos(A("a",1,{data:null,aplicado:null}),B("x",1)).map(c=>c.campo),["taxa"]);
 });
