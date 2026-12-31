@@ -1,3 +1,5 @@
+import {conciliar,itensDoBanco} from "./extrato.mjs";
+import {saldoBanco} from "./calc.mjs";
 // Compara a renda fixa do app com a do banco (Pluggy). Só leitura, nada é gravado.
 const dias=(a,b)=>Math.abs(Date.UTC(+a.slice(0,4),a.slice(5,7)-1,+a.slice(8,10))-Date.UTC(+b.slice(0,4),b.slice(5,7)-1,+b.slice(8,10)))/864e5;
 const c2=v=>Math.round(v*100)/100,ehNum=Number.isFinite,data=s=>/^\d{4}-\d{2}-\d{2}/.test(s||"");
@@ -163,4 +165,17 @@ export function analisarBanco(bancos,ativos,{contas=[],fora=[],agora=Date.now()}
   return{cmp,comErro,conta,plano:planoBanco(cmp,{contaId:conta?.id||null,incompleto:comErro.length>0,fora}),
     escondidos:cmp.soBanco.filter(b=>fora.includes(b.id)),
     paradoDesde:velho!==null&&agora-velho>5*864e5?new Date(velho).toISOString():null};
+}
+
+// Lançamentos da conta corrente que faltam no app. null = não dá para saber.
+// `avisar` só quando o saldo NÃO bate: se bate, o que sobrou já foi acertado de outro jeito.
+// Nada antes do 1º lançamento da conta no app: o saldo inicial já contém esse passado.
+export function lancamentosDoBanco(bancos,conta,perfil){
+  const cs=bancos.flatMap(b=>b.ok?b.contas:[]).filter(c=>c.tipo==="BANK"&&c.subtipo!=="SAVINGS_ACCOUNT"&&ehNum(c.saldo));
+  if(!conta||cs.length!==1||!Array.isArray(cs[0].lancamentos))return null;
+  const txs=perfil.transacoes||[],datas=txs.filter(t=>t.bancoId===conta.id&&data(t.data)).map(t=>t.data).sort(),fora=new Set(perfil.bancoLancFora||[]);
+  if(!datas.length)return null;
+  const itens=itensDoBanco(cs[0].lancamentos).filter(i=>i.data>=datas[0]&&!fora.has(i.fitid)).sort((a,b)=>a.data<b.data?1:a.data>b.data?-1:0);
+  const novos=conciliar(itens,txs,conta.id).filter(i=>i.nivel!=="certa"&&i.nivel!=="provavel"),saldoApp=saldoBanco(conta,txs),dif=c2(cs[0].saldo-saldoApp);
+  return{itens,novos,saldoBanco:cs[0].saldo,saldoApp,dif,avisar:novos.length>0&&dif!==0};
 }

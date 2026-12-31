@@ -1,7 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {compararRF,naDataDoBanco,campos,dadosDoBanco,correcaoDoBanco,nomeDoBanco,planoBanco,analisarBanco,montarAjustes,aplicarAjustes,semelhanca,taxaBanco,taxaApp} from "../src/banco.mjs";
-import {responder} from "../api/bancos.mjs";
+import {compararRF,naDataDoBanco,campos,dadosDoBanco,correcaoDoBanco,nomeDoBanco,planoBanco,analisarBanco,montarAjustes,aplicarAjustes,lancamentosDoBanco,semelhanca,taxaBanco,taxaApp} from "../src/banco.mjs";
+import {responder,diaBR} from "../api/bancos.mjs";
+import {categoriaInvestimento,categorizarItens,conciliar} from "../src/extrato.mjs";
 const IT="item-aaaa-1111",ENV={BANCOS_USER_ID:"leo",PLUGGY_CLIENT_ID:"cid",PLUGGY_CLIENT_SECRET:"SEGREDO",PLUGGY_ITEMS:IT};
 const R=(st,j)=>({ok:st<400,status:st,json:async()=>j});
 function falso({user="leo",auth=200,inv=[],quebra=null}={}){
@@ -215,4 +216,61 @@ test("analisarBanco: a conta é a da maioria dos CDBs; corrigir também recebe o
   assert.equal(a.cmp.pares.length,3);assert.equal(a.conta.nome,"C6 Bank");
   const d={investimentos:[velho()],transacoes:[]},m=montarAjustes(planoBanco(cmpDe(d.investimentos,[B7457()]),{contaId:"c6"}),d,op({valorDe:(i,b)=>b.bruto}));
   assert.equal(m.faz.muda[0].valorAtual,7608.87);
+});
+
+// ── Lançamentos da conta (01/01/2027) ──
+test("diaBR: 22h de São Paulo é do mesmo dia; meia-noite exata é só data", ()=>{
+  for(const [v,q] of [["2026-12-30T01:15:00.000Z","2026-12-29"],["2026-12-29T15:00:00Z","2026-12-29"],["2026-12-29T03:00:00.000Z","2026-12-29"],["2026-12-29T00:00:00.000Z","2026-12-29"],["2026-12-29","2026-12-29"],[null,null],["x",null]])assert.equal(diaBR(v),q,String(v));
+});
+function falsoTx({paginas,quebra}){
+  const base=falso(),log=[],f=async(u,o)=>{log.push(u);
+    if(u.includes("/accounts"))return R(200,{results:[{id:"acc-1",name:"Conta",type:"BANK",subtype:"CHECKING_ACCOUNT",balance:100},{id:"cartao",name:"Cartão",type:"CREDIT",balance:5}],totalPages:1});
+    if(u.includes("/v2/transactions")){if(quebra)return R(500,{});const k=+(new URL(u).searchParams.get("after")||0);return R(200,{results:paginas[k],next:k+1<paginas.length?`?accountId=acc-1&after=${k+1}`:null});}
+    return base(u,o);};f.log=log;return f;
+}
+test("api/bancos: lançamentos pelas páginas da v2, sem agendado, sem cartão e sem CPF", async()=>{
+  const t=(id,k)=>({id,date:"2026-12-29T15:00:00Z",amount:-50,type:"DEBIT",status:"POSTED",description:"Pix enviado",...k});
+  const b=falsoTx({paginas:[[t("1",{paymentData:{receiver:{name:"Vinicius",documentNumber:{value:"999.888.777-66"}}}}),t("2",{status:"PENDING"}),t("3",{amount:0})],
+    [t("4",{type:"CREDIT",amount:80,descriptionRaw:"PIX RECEBIDO 111.222.333-44 ***.222.333-** Ana",paymentData:{payer:{name:"Ana"}}}),t("5",{type:"OUTRO"}),t("6",{date:null})]]});
+  const[s,c]=await responder({metodo:"GET",autorizacao:"Bearer t",env:ENV,buscar:b,agora:Date.parse("2027-01-01T00:00:00Z")});assert.equal(s,200);
+  assert.deepEqual(c.bancos[0].contas[0].lancamentos,[{id:"1",data:"2026-12-29",desc:"Pix enviado - Vinicius",valor:50,tipo:"despesa"},{id:"4",data:"2026-12-29",desc:"PIX RECEBIDO Ana",valor:80,tipo:"receita"}]);
+  assert.equal(c.bancos[0].contas[1].lancamentos,null);
+  const us=b.log.filter(u=>u.includes("transactions"));assert.equal(us.length,2);assert.ok(us[0].includes("dateFrom=2026-11-02")&&!us.some(u=>u.includes("cartao")));
+  assert.ok(!/999\.888|111\.222|222\.333/.test(JSON.stringify(c)));
+});
+test("api/bancos: se só os lançamentos falham, o resto continua e vem null (não lista vazia)", async()=>{
+  const[s,c]=await chama({},falsoTx({paginas:[[]],quebra:true}));assert.equal(s,200);
+  assert.equal(c.bancos[0].ok,true);assert.equal(c.bancos[0].contas[0].lancamentos,null);assert.equal(c.bancos[0].contas[0].saldo,100);
+});
+test("categoriaInvestimento: compra e resgate de CDB não viram gasto nem renda", ()=>{
+  const c=(tipo,descricaoOrig)=>categoriaInvestimento({tipo,descricaoOrig,descricao:descricaoOrig});
+  for(const d of ["APLICACAO CDB","Aplicação em CDB C6","CDB C6 104,5%","COMPRA DE CDB"])assert.equal(c("despesa",d),"Aplicação",d);
+  for(const d of ["RESGATE CDB","Resg. automatico","VENCIMENTO DE CDB"])assert.equal(c("receita",d),"Resgate",d);
+  for(const [t,d] of [["despesa","PIX ENVIADO - Vinicius"],["despesa","APLICATIVO 99"],["receita","PIX RECEBIDO"],["despesa","Aplicar Cursos"]])assert.equal(c(t,d),null,d);
+  const it=[{tipo:"despesa",descricao:"Aplicacao Cdb",descricaoOrig:"APLICACAO CDB",valor:1,data:"2026-12-01"}],op={transacoes:[],catD:["Outros"],catR:["Outros"]};
+  assert.deepEqual(categorizarItens(it,op).map(x=>[x.categoria,x.autoCat]),[["Aplicação",true]]);
+  assert.equal(categorizarItens(it,{...op,regras:[{id:"r",tipo:"despesa",texto:"aplicacao",categoria:"Outros"}]})[0].categoria,"Outros");
+});
+const L=(id,data,valor,tipo="despesa",desc="Mercado "+id)=>({id,data,desc,valor,tipo});
+const contaPl=(saldo,lancamentos,k)=>({nome:"Conta",tipo:"BANK",subtipo:"CHECKING_ACCOUNT",saldo,lancamentos,...k});
+const c6={id:"c6",nome:"C6",saldoInicial:1000},tApp=(id,data,valor,k={})=>({id,data,valor,tipo:"despesa",descricao:id,bancoId:"c6",...k});
+test("lancamentosDoBanco: só o que falta, a partir do 1º lançamento da conta, provado pelo saldo", ()=>{
+  const lanc=[L("0","2026-11-05",999),L("1","2026-12-01",100),L("2","2026-12-10",30),L("3","2026-12-20",50),L("4","2026-12-22",7)];
+  const p={transacoes:[tApp("a","2026-12-01",100),tApp("b","2026-12-11",30),tApp("x","2026-01-01",5,{bancoId:"outra"})]};
+  const r=lancamentosDoBanco([bancoOk([],{contas:[contaPl(813,lanc)]})],c6,p);
+  assert.deepEqual([r.novos.map(i=>i.fitid),r.itens.length,r.saldoApp,r.dif,r.avisar],[["pl_4","pl_3"],4,870,-57,true]);
+  assert.equal(lancamentosDoBanco([bancoOk([],{contas:[contaPl(870,lanc)]})],c6,p).avisar,false); // saldo já bate: não incomoda
+  assert.deepEqual(lancamentosDoBanco([bancoOk([],{contas:[contaPl(813,lanc)]})],c6,{...p,bancoLancFora:["pl_4"]}).novos.map(i=>i.fitid),["pl_3"]);
+  // importado: o mesmo id é reconhecido mesmo com data e nome mudados à mão
+  const dep=lancamentosDoBanco([bancoOk([],{contas:[contaPl(813,lanc)]})],c6,{transacoes:[...p.transacoes,tApp("c","2026-12-29",50,{fitid:"pl_3"})]});
+  assert.deepEqual(dep.novos.map(i=>i.fitid),["pl_4"]);
+});
+test("lancamentosDoBanco: na dúvida devolve null", ()=>{
+  const p={transacoes:[tApp("a","2026-12-01",100)]},l=[L("1","2026-12-02",9)],b=(contas,k)=>[bancoOk([],{contas,...k})];
+  assert.equal(lancamentosDoBanco(b([contaPl(1,l)]),null,p),null);
+  assert.equal(lancamentosDoBanco(b([contaPl(1,null)]),c6,p),null);
+  assert.equal(lancamentosDoBanco(b([contaPl(1,l),contaPl(2,l)]),c6,p),null);
+  assert.equal(lancamentosDoBanco(b([contaPl(1,l)]),c6,{transacoes:[]}),null);
+  assert.equal(lancamentosDoBanco(b([contaPl(1,l)],{ok:false}),c6,p),null);
+  assert.ok(lancamentosDoBanco(b([contaPl(1,l),contaPl(2,l,{subtipo:"SAVINGS_ACCOUNT"}),contaPl(3,l,{tipo:"CREDIT"})]),c6,p));
 });

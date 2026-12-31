@@ -104,6 +104,14 @@ export function limparEstabelecimento(orig){
   return s||"Sem descrição";
 }
 const item=(data,desc,valor,tipo,extra)=>({data,descricao:limparEstabelecimento(desc),descricaoOrig:String(desc||"").replace(/\s+/g," ").trim(),valor:Math.abs(valor),tipo,...extra});
+// Lançamentos que vieram do banco conectado, no mesmo formato do arquivo de extrato.
+export const itensDoBanco=l=>(l||[]).map(x=>item(x.data,x.desc,x.valor,x.tipo,{fitid:"pl_"+x.id}));
+// Comprar ou resgatar CDB não é gasto nem renda: vai para as categorias internas do app.
+export function categoriaInvestimento(it){
+  const d=semAcento(`${it.descricaoOrig||""} ${it.descricao||""}`);
+  if(it.tipo==="despesa")return /\b(aplicacao|aplic|(compra|investimento) (de |em )?(cdb|rdb|lci|lca)|^\s*(cdb|rdb|lci|lca))\b/i.test(d)?"Aplicação":null;
+  return /\b(resgate|resg|(venc\w*|liquidacao) (de |do )?(cdb|rdb|lci|lca))\b/i.test(d)?"Resgate":null;
+}
 
 // ── OFX ──────────────────────────────────────────────────────────────────────
 const ENT={amp:"&",lt:"<",gt:">",quot:'"',apos:"'",nbsp:" "};
@@ -406,7 +414,7 @@ export function categorizarItens(itens,{transacoes,regras,bancoId,catD=[],catR=[
   const cat=criarCategorizador(transacoes,{ignorar}),padrao=l=>l.includes("Outros")?"Outros":l[0];
   return itens.map(it=>{
     if(it.manual||it.mov)return it;
-    const l=it.tipo==="receita"?catR:catD,r=acharRegra(regras,it,bancoId,l),c=r?r.categoria:cat(it,l);
+    const l=it.tipo==="receita"?catR:catD,r=acharRegra(regras,it,bancoId,l),c=r?r.categoria:categoriaInvestimento(it)||cat(it,l);
     return {...it,categoria:c||padrao(l),autoCat:!!c,regraId:r?r.id:null};
   });
 }

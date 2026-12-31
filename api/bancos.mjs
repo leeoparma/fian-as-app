@@ -5,7 +5,19 @@
 import {SUPA_URL,SUPA_KEY} from "../src/supaPublico.mjs";
 const API="https://api.pluggy.ai";
 const num=v=>typeof v==="number"&&Number.isFinite(v)?v:null,dia=v=>/^\d{4}-\d{2}-\d{2}/.test(v||"")?v.slice(0,10):null;
-export async function responder({metodo,autorizacao,env,buscar=fetch}){
+// A Pluggy manda a hora em UTC: 22h de São Paulo já é o dia seguinte lá. Meia-noite exata = só a data.
+export const diaBR=v=>{const t=Date.parse(v||"");return Number.isNaN(t)?null:/^\d{4}-\d{2}-\d{2}$|T00:00:00(\.0+)?Z$/.test(v)?v.slice(0,10):new Date(t-3*36e5).toISOString().slice(0,10);};
+const DIAS_LANC=60;
+function lancamento(x){
+  const data=diaBR(x.date),valor=num(x.amount),tipo=x.type==="CREDIT"?"receita":x.type==="DEBIT"?"despesa":null;
+  if(!data||!valor||!tipo||x.status==="PENDING"||!x.id)return null;   // agendado ainda não aconteceu
+  const pessoa=(tipo==="despesa"?x.paymentData?.receiver?.name:x.paymentData?.payer?.name)||"";
+  // CPF/CNPJ de quem recebeu às vezes vem no texto: fica de fora
+  let desc=String(x.descriptionRaw||x.description||"").replace(/[\d*]{2,3}\.[\d*]{3}\.[\d*]{3}(\/\d{4})?-[\d*]{2}/g," ").replace(/\s+/g," ").trim();
+  if(pessoa&&!desc.toLowerCase().includes(pessoa.toLowerCase()))desc=`${desc} - ${pessoa}`;
+  return{id:x.id,data,desc,valor:Math.abs(valor),tipo};
+}
+export async function responder({metodo,autorizacao,env,buscar=fetch,agora=Date.now()}){
   if(metodo!=="GET")return[405,{erro:"metodo"}];
   if(!/^Bearer \S+$/.test(autorizacao||""))return[401,{erro:"login"}];
   let u;
@@ -25,11 +37,20 @@ export async function responder({metodo,autorizacao,env,buscar=fetch}){
     const chave=(await a.json()).apiKey;
     const pega=async cam=>{const r=await buscar(API+cam,{headers:{"X-API-KEY":chave}});if(!r.ok)throw new Error("pluggy "+r.status);return r.json();};
     const todas=async cam=>{const out=[];for(let p=1;p<=20;p++){const r=await pega(`${cam}&page=${p}&pageSize=100`);out.push(...(r.results||[]));if(p>=(r.totalPages||1))break;}return out;};
+    // /transactions saiu do ar em 31/12/2026; a v2 pagina por cursor. Falhou → null: "não sei", diferente de "nada".
+    const desde=new Date(agora-DIAS_LANC*864e5).toISOString().slice(0,10);
+    const lancs=async conta=>{
+      try{
+        const out=[];let q=`?accountId=${encodeURIComponent(conta)}&dateFrom=${desde}`;
+        for(let p=0;q&&p<10;p++){const r=await pega("/v2/transactions"+q);out.push(...(r.results||[]));q=typeof r.next==="string"&&r.next.startsWith("?")?r.next:null;}
+        return out.map(lancamento).filter(Boolean);
+      }catch{return null;}
+    };
     const bancos=await Promise.all(itens.map(async it=>{
       try{
         const q=encodeURIComponent(it),[i,contas,inv]=await Promise.all([pega(`/items/${q}`),todas(`/accounts?itemId=${q}`),todas(`/investments?itemId=${q}`)]);
         return{ok:i.status!=="LOGIN_ERROR",nome:i.connector?.name||"Banco",atualizado:i.lastUpdatedAt||null,
-          contas:contas.map(c=>({nome:c.name||"Conta",tipo:c.type||null,saldo:num(c.balance)})),
+          contas:await Promise.all(contas.map(async c=>({nome:c.name||"Conta",tipo:c.type||null,subtipo:c.subtype||null,saldo:num(c.balance),lancamentos:c.type==="BANK"?await lancs(c.id):null}))),
           // só o necessário: CPF, titular e número de conta ficam de fora de propósito
           investimentos:inv.filter(x=>x.status!=="TOTAL_WITHDRAWAL").map(x=>({id:x.id,nome:x.name||"Investimento",tipo:x.type||null,subtipo:x.subtype||null,bruto:num(x.amount),liquido:num(x.balance),aplicado:num(x.amountOriginal),
             inicio:dia(x.issueDate),vencimento:dia(x.dueDate),taxa:num(x.rate),indice:x.rateType||null,fixa:num(x.fixedAnnualRate)}))};
