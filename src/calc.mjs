@@ -388,7 +388,10 @@ export function ocorrenciasRecorrencia(rec,hojeStr,dias){
       for(let k=0;k<600;k++){if(cur>fim)break;if(cur>hojeStr)out.push(cur);cur=addDias(cur,passo);}
     }else{
       const[iy,im,id]=rec.inicio.split("-").map(Number);
-      for(let k=0;k<Math.ceil(dias/28)+14;k++){
+      // começa perto de hoje: contando desde o início, conta com mais de ~17 meses
+      // (financiamento, aluguel) nunca chegava em hoje e sumia (31/12/2026)
+      const k0=Math.max(0,(hy-iy)*12+(hm-im)-1);
+      for(let k=k0;k<k0+Math.ceil(dias/28)+14;k++){
         const s=_ymdC(_clampDia(iy,im-1+k,id));
         if(s>fim)break;
         if(s>hojeStr)out.push(s);
@@ -399,6 +402,11 @@ export function ocorrenciasRecorrencia(rec,hojeStr,dias){
   if(freq==="semanal"||freq==="quinzenal"){
     const alvo=rec.diaSemana!=null?rec.diaSemana:1;
     const passoDias=freq==="quinzenal"?14:7;
+    if(freq==="quinzenal"&&rec.ultimoLanc){
+      const [uy,um,ud]=rec.ultimoLanc.split("-").map(Number),fim=addDias(hojeStr,dias);
+      for(let cur=addDias(rec.ultimoLanc,alvo-new Date(uy,um-1,ud).getDay());cur<=fim;cur=addDias(cur,14))if(cur>hojeStr)out.push(cur);
+      return out;
+    }
     let ultimo=null;
     for(let n=1;n<=dias;n++){
       const dt=new Date(hy,hm-1,hd+n);
@@ -420,7 +428,7 @@ export function ocorrenciasRecorrencia(rec,hojeStr,dias){
 //  saldoHoje + transações FUTURAS já lançadas (parcelas etc.) + recorrências
 //  (puladas se a transação daquela data já existe — evita contar 2x) +
 //  salário declarado distribuído por dia (mensal×12÷365).
-export function projetarFluxo({saldoHoje,hojeStr,dias=90,txs=[],recorrencias=[],salarioMes=0}){
+export function projetarFluxo({saldoHoje,hojeStr,dias=90,txs=[],recorrencias=[],salarioMes=0,gastoDia=0}){
   const[hy,hm,hd]=hojeStr.split("-").map(Number);const hojeD=new Date(hy,hm-1,hd);
   const deltas=new Array(dias+1).fill(0);
   const jaLancada=new Set();
@@ -441,12 +449,87 @@ export function projetarFluxo({saldoHoje,hojeStr,dias=90,txs=[],recorrencias=[],
   const salDia=salarioMes>0?salarioMes*12/365:0;
   let saldo=saldoHoje;const diario=[{off:0,saldo}];let minimo={off:0,saldo};
   for(let n=1;n<=dias;n++){
-    saldo+=deltas[n]+salDia;
+    saldo+=deltas[n]+salDia-gastoDia;
     diario.push({off:n,saldo});
     if(saldo<minimo.saldo)minimo={off:n,saldo};
   }
   const em=n=>diario[Math.min(n,dias)].saldo;
   return{diario,minimo:{...minimo,data:addDias(hojeStr,minimo.off)},d30:em(30),d60:em(60),d90:em(90)};
+}
+
+// ── Previsão de saldo (31/12/2026) ───────────────────────────────────────────
+// Monta a lista de eventos com data e entrega a projetarFluxo, que é quem soma.
+//  · Saldo = só contas de dinheiro. A dívida do cartão sai UMA vez, no vencimento
+//    da fatura; por isso o saldo do cartão não entra no ponto de partida.
+//  · Tudo o que está no cartão (compra, parcela, recorrente) vai para o
+//    vencimento da fatura em que cai. O que já foi pago abate da mais antiga.
+//  · Recorrente vencida e não lançada entra amanhã: a conta ainda vai sair.
+// `avisos` diz à tela o que a previsão não consegue saber.
+const _centP=v=>Math.round((+v||0)*100);
+export function preverSaldo({bancos=[],transacoes=[],recorrencias=[],proventos=[],hojeStr,dias=91,salarioMes=0,gastoDia=0,piso=0}){
+  const amanha=addDias(hojeStr,1),fim=addDias(hojeStr,dias);
+  const cartoes=new Map(bancos.filter(b=>b.tipo==="cartão").map(b=>[b.id,b])),contas=new Set(bancos.filter(b=>b.tipo!=="cartão").map(b=>b.id));
+  const txs=transacoes.filter(t=>t&&t.data),ev=[],avisos={cartoesSemData:[],quinzenalSemData:[]};
+  const saldoHoje=(bancos.filter(b=>contas.has(b.id)).reduce((a,b)=>a+_centP(b.saldoInicial),0)
+    +txs.filter(t=>contas.has(t.bancoId)&&t.data<=hojeStr).reduce((a,t)=>a+(t.tipo==="receita"?1:-1)*_centP(t.valor),0))/100;
+  const add=(data,tipo,valor,descricao,origem,extra)=>{if(_centP(valor)&&data<=fim)ev.push({data:data<=hojeStr?amanha:data,tipo,valor:_centP(valor)/100,descricao:descricao||"(sem descrição)",origem,...extra});};
+  // já lançado para o futuro. Transferência entre duas contas suas não muda o total: fora da lista
+  const pernas=new Map();for(const t of txs)if(t.transfId&&contas.has(t.bancoId))pernas.set(t.transfId,(pernas.get(t.transfId)||0)+1);
+  for(const t of txs)if(t.data>hojeStr&&!cartoes.has(t.bancoId)&&!(pernas.get(t.transfId)>1))add(t.data,t.tipo,t.valor,t.descricao,"lancado");
+  // recorrentes
+  const noCartao=[];
+  for(const r of recorrencias){
+    if(!r||r.pausada||!(r.valor>0))continue;
+    const minhas=txs.filter(t=>t.recorrenciaId===r.id).map(t=>t.data).sort(),ult=[r.ultimoLanc,minhas[minhas.length-1]].filter(Boolean).sort().pop();
+    const freq=r.frequencia||"mensal",folga=freq==="semanal"?3:6;
+    if(freq==="quinzenal"&&!r.inicio&&!ult)avisos.quinzenalSemData.push(r.descricao);
+    const jaTem=d=>freq==="mensal"?minhas.some(x=>mesDe(x)===mesDe(d)):minhas.some(x=>Math.abs(_diaN(x)-_diaN(d))<=folga);
+    const datas=[...pendentesRecorrencia(r,txs,hojeStr).map(d=>[d,true]),...ocorrenciasRecorrencia({...r,ultimoLanc:ult},hojeStr,dias).filter(d=>!jaTem(d)).map(d=>[d,false])];
+    for(const [d,vencida] of datas){
+      if(cartoes.has(r.bancoId))noCartao.push({bancoId:r.bancoId,data:d,tipo:r.tipo,valor:r.valor});
+      else add(d,r.tipo,r.valor,r.descricao,"recorrente",vencida?{vencida:d}:null);
+    }
+  }
+  // cartões
+  for(const [id,b] of cartoes){
+    const dele=[...txs,...noCartao].filter(t=>t.bancoId===id);
+    if(!b.diaFecha||!b.diaVence){ // sem as datas não há como saber o dia: conta como dívida já amanhã
+      const div=-dele.reduce((a,t)=>a+(t.tipo==="receita"?1:-1)*_centP(t.valor),_centP(b.saldoInicial))/100;
+      if(div>0){avisos.cartoesSemData.push(b.nome);add(amanha,"despesa",div,`Cartão ${b.nome}`,"fatura");}
+      continue;
+    }
+    const grupos={};
+    for(const t of dele)if(t.tipo!=="receita"){const k=_ymdC(faturaDeCompra(b.diaFecha,t.data));grupos[k]=(grupos[k]||0)+_centP(t.valor);}
+    // pagamentos, estornos e saldo inicial abatem a fatura mais antiga primeiro
+    let credito=_centP(b.saldoInicial)+dele.filter(t=>t.tipo==="receita").reduce((a,t)=>a+_centP(t.valor),0);
+    if(credito<0){const k=_ymdC(faturaAbertaHoje(b.diaFecha,new Date(hojeStr+"T00:00:00")));grupos[k]=(grupos[k]||0)-credito;credito=0;}
+    for(const k of Object.keys(grupos).sort()){
+      const abate=Math.min(credito,grupos[k]),resta=grupos[k]-abate;credito-=abate;
+      if(resta>0){const v=_ymdC(vencimentoDe(new Date(k+"T00:00:00"),b.diaFecha,b.diaVence));add(v,"despesa",resta/100,`Fatura ${b.nome}`,"fatura",v<=hojeStr?{vencida:v}:null);}
+    }
+  }
+  for(const a of proventos||[])if(a&&a.dataPagamento>=hojeStr)add(a.dataPagamento,"receita",totalProventoAgendado(a),`Provento ${a.ticker||""}`.trim(),"provento");
+  ev.sort((a,b)=>a.data.localeCompare(b.data)||(a.tipo===b.tipo?b.valor-a.valor:a.tipo==="receita"?-1:1));
+  const p=projetarFluxo({saldoHoje,hojeStr,dias,txs:ev,salarioMes,gastoDia});
+  const diario=p.diario.map(d=>({...d,saldo:Math.round(d.saldo*100)/100,data:addDias(hojeStr,d.off)}));
+  const saldoEm=new Map(diario.map(d=>[d.data,d.saldo]));
+  return {saldoHoje,diario,fim:diario[diario.length-1].saldo,minimo:diario.reduce((m,d)=>d.saldo<m.saldo?d:m),
+    abaixo:diario.filter(d=>d.saldo<piso),eventos:ev.map(e=>({...e,saldo:saldoEm.get(e.data)})),avisos};
+}
+// Gasto do dia a dia: média dos últimos 3 meses FECHADOS, por categoria. Fica
+// fora o que a previsão já conta de outro jeito: recorrentes, parcelas e
+// movimentos internos. Recorrente antiga pode não ter `recorrenciaId`, então
+// também sai o que tem o mesmo nome ou o mesmo valor de uma recorrente.
+export function gastoMedio(transacoes,recorrencias,hojeStr){
+  const norm=s=>String(s||"").normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase().replace(/[^a-z0-9]+/g," ").trim();
+  const [y,m]=hojeStr.split("-").map(Number),desp=(transacoes||[]).filter(t=>t&&t.data&&t.tipo==="despesa"&&!CAT_INTERNAS.includes(t.categoria));
+  const comeco=desp.map(t=>mesDe(t.data)).sort()[0],meses=[1,2,3].map(n=>mesKeyDe(y,m-1-n)).filter(k=>comeco&&k>=comeco);
+  if(!meses.length)return null;
+  const recs=(recorrencias||[]).filter(r=>r&&r.tipo==="despesa"),fixa=t=>t.recorrenciaId||t.parceladoId||recs.some(r=>_centP(r.valor)===_centP(t.valor)||(norm(r.descricao)&&norm(r.descricao)===norm(t.descricao)));
+  const cat={};let tot=0;
+  for(const t of desp)if(meses.includes(mesDe(t.data))&&!fixa(t)){cat[t.categoria||"Outros"]=(cat[t.categoria||"Outros"]||0)+_centP(t.valor);tot+=_centP(t.valor);}
+  const n=meses.length,diasTot=meses.reduce((a,k)=>{const [ay,am]=k.split("-").map(Number);return a+new Date(ay,am,0).getDate();},0);
+  return {mes:Math.round(tot/n)/100,dia:tot/100/diasTot,meses:n,porCategoria:Object.entries(cat).map(([categoria,v])=>({categoria,mes:Math.round(v/n)/100})).sort((a,b)=>b.mes-a.mes)};
 }
 
 // Duplicatas de importação: ver conciliar() em src/extrato.mjs

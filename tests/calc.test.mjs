@@ -12,7 +12,7 @@ import {
   totaisTransacoes,periodosSuper,resumoSuper,resumoIncolink,resumoDividendos,pctDividendo,saldoSuper,totalSuper,converterEmSuper,desfazerSuper,saldoBanco,parcelaValor,parcelaData,
   calcSaldos,calcDividas,totaisPorPessoa,
   salarioMensal,converteMoeda,taxaMensalSim,simularJuros,
-  semFotos,mesclarFotos,extraiFotosBase64,contemBase64,projetarFluxo,ocorrenciasRecorrencia,addDias,pendentesRecorrencia,separarRecorrentes,montarAgendaPush,compraAcao,vendaAcao,
+  semFotos,mesclarFotos,extraiFotosBase64,contemBase64,projetarFluxo,preverSaldo,gastoMedio,ocorrenciasRecorrencia,addDias,pendentesRecorrencia,separarRecorrentes,montarAgendaPush,compraAcao,vendaAcao,
   ocorrenciasSWAte,pendentesRecorrenciaSW,relatorioMensal,compararMeses,serieGastoAcumulado,extratoComSaldo,
 rentabilidadeRF,serieRentabilidadeRF,composicaoAcoes,
 rentabilidadeAcoesDesdeInicio,ganhoAcoesEntreSnapshots,rentabilidadeAcoes,isRFAtivo,calcValorLiquidoRF,
@@ -2700,4 +2700,54 @@ test("super: dividendo é só registro, soma por ano e não mexe no saldo", ()=>
 test("super: só com o rendimento do site já sai a %, e contribuição não informada fica null", ()=>{
   const r=resumoSuper(sup({data:"2026-06-30",saldo:10000},{data:"2026-12-28",saldo:10300,rendInformado:300}));
   assert.equal(r.rend,300);assert.equal(r.pct.toFixed(4),"3.0000");assert.equal(r.contrib,null);assert.equal(r.descontos,null);
+});
+
+// ── Previsão de saldo ────────────────────────────────────────────────────────
+const HPV="2026-12-31",cc={id:"c",nome:"CommBank",tipo:"corrente",saldoInicial:5000},cartao={id:"k",nome:"Visa",tipo:"cartão",diaFecha:5,diaVence:15};
+const pv=o=>preverSaldo({bancos:[cc],hojeStr:HPV,dias:91,...o}),em=(p,d)=>p.diario.find(x=>x.data===d).saldo;
+test("previsão: a dívida do cartão sai uma vez só, no vencimento", ()=>{
+  const p=pv({bancos:[cc,cartao],transacoes:[{id:"1",data:"2026-12-20",tipo:"despesa",valor:1200,bancoId:"k"}]});
+  assert.equal(p.saldoHoje,5000);assert.equal(em(p,"2027-01-14"),5000);assert.equal(em(p,"2027-01-15"),3800);assert.equal(p.fim,3800); // 5000−1200
+});
+test("previsão: fatura já paga não volta; paga em parte cobra só o resto", ()=>{
+  const g={id:"1",data:"2026-12-20",tipo:"despesa",valor:1200,bancoId:"k"},paga=v=>[{id:"p1",data:"2026-12-30",tipo:"despesa",valor:v,bancoId:"c",categoria:"Pagamento de fatura"},{id:"p2",data:"2026-12-30",tipo:"receita",valor:v,bancoId:"k",categoria:"Pagamento de fatura"}];
+  assert.equal(pv({bancos:[cc,cartao],transacoes:[g,...paga(1200)]}).fim,3800);
+  const p=pv({bancos:[cc,cartao],transacoes:[g,...paga(500)]});assert.equal(p.saldoHoje,4500);assert.equal(p.fim,3800);assert.equal(p.eventos[0].valor,700);
+});
+test("previsão: parcelas e recorrente no cartão caem cada uma na sua fatura", ()=>{
+  const p=pv({bancos:[cc,cartao],transacoes:[{id:"1",data:"2027-01-03",tipo:"despesa",valor:100,bancoId:"k"},{id:"2",data:"2027-02-03",tipo:"despesa",valor:100,bancoId:"k"}],recorrencias:[{id:"r",tipo:"despesa",valor:20,frequencia:"mensal",dia:10,bancoId:"k",ultimoLanc:"2026-12-10",criadaEm:"2026-12-01"}]});
+  // jan: 100 · fev: 100+20 (10/jan) · mar: 20 (10/fev) · 10/mar vence em abril: fora
+  assert.deepEqual(p.eventos.map(e=>[e.data,e.valor]),[["2027-01-15",100],["2027-02-15",120],["2027-03-15",20]]);
+});
+test("previsão: cartão sem dia de fechamento conta já e avisa", ()=>{
+  const p=pv({bancos:[cc,{id:"k",nome:"Visa",tipo:"cartão"}],transacoes:[{id:"1",data:"2026-12-20",tipo:"despesa",valor:300,bancoId:"k"}]});
+  assert.equal(em(p,"2027-01-01"),4700);assert.deepEqual(p.avisos.cartoesSemData,["Visa"]);
+});
+test("previsão: recorrente vencida e não lançada entra; lançada em outro dia do mês não repete", ()=>{
+  const r={id:"r",tipo:"despesa",descricao:"Aluguel",valor:900,frequencia:"mensal",dia:28,bancoId:"c",ultimoLanc:"2026-11-28",criadaEm:"2026-10-01"};
+  const p=pv({dias:30,recorrencias:[r]});assert.equal(em(p,"2027-01-01"),4100);assert.equal(p.eventos[0].vencida,"2026-12-28");assert.equal(p.fim,3200); // 5000−900−900
+  const q=pv({dias:30,recorrencias:[{...r,ultimoLanc:"2026-12-28"}],transacoes:[{id:"t",data:"2027-01-26",tipo:"despesa",valor:900,bancoId:"c",recorrenciaId:"r"}]});
+  assert.equal(q.fim,4100);
+});
+test("previsão: quinzenal segue o último lançamento; sem nenhuma data, avisa", ()=>{
+  const r={id:"q",tipo:"receita",descricao:"Pay",valor:2000,frequencia:"quinzenal",diaSemana:4,bancoId:"c",criadaEm:"2026-12-01"};
+  assert.deepEqual(ocorrenciasRecorrencia({...r,ultimoLanc:"2026-12-17"},"2026-12-30",40),["2026-12-31","2027-01-14","2027-01-28"]);
+  assert.deepEqual(pv({recorrencias:[r]}).avisos.quinzenalSemData,["Pay"]);
+});
+test("recorrência mensal com início antigo continua aparecendo", ()=>{
+  for(const inicio of ["2026-06-10","2025-06-10","2019-01-10"])assert.deepEqual(ocorrenciasRecorrencia({frequencia:"mensal",inicio},HPV,90),["2027-01-10","2027-02-10","2027-03-10"]);
+  assert.deepEqual(ocorrenciasRecorrencia({frequencia:"mensal",inicio:"2023-01-31"},HPV,60),["2027-01-31","2027-02-28"]);
+});
+test("previsão: transferência entre contas não muda o total nem aparece; proventos e piso entram", ()=>{
+  const b2={id:"d",nome:"ING",tipo:"poupança",saldoInicial:0},tr=[{id:"1",data:"2027-01-05",tipo:"despesa",valor:800,bancoId:"c",transfId:"x"},{id:"2",data:"2027-01-05",tipo:"receita",valor:800,bancoId:"d",transfId:"x"}];
+  const p=pv({bancos:[cc,b2],transacoes:[...tr,{id:"3",data:"2027-01-10",tipo:"despesa",valor:4500,bancoId:"c"}],proventos:[{ticker:"NAB",valorAcao:0.85,quantidade:100,dataPagamento:"2027-01-20"},{ticker:"OLD",valorAcao:9,quantidade:999,dataPagamento:"2026-12-01"}],piso:1000});
+  assert.deepEqual(p.eventos.map(e=>[e.descricao,e.valor,e.saldo]),[["(sem descrição)",4500,500],["Provento NAB",85,585]]);
+  assert.equal(p.abaixo[0].data,"2027-01-10");assert.deepEqual([p.minimo.data,p.minimo.saldo],["2027-01-10",500]);
+});
+test("gasto médio: 3 meses fechados, sem recorrente, parcela ou movimento interno", ()=>{
+  const g=(data,valor,x)=>({id:data+valor,data,tipo:"despesa",valor,categoria:"Alimentação",descricao:"Mercado",...x});
+  const t=[g("2026-09-10",300),g("2026-10-10",300),g("2026-11-10",310),g("2026-12-10",9999),g("2026-10-01",900,{descricao:"Aluguel"}),g("2026-10-02",901,{descricao:"ALUGUEL"}),g("2026-10-03",50,{parceladoId:"p"}),g("2026-10-04",60,{recorrenciaId:"z"}),g("2026-10-05",5000,{categoria:"Transferência"}),g("2026-08-01",7777)];
+  const r=gastoMedio(t,[{id:"r",tipo:"despesa",descricao:"Aluguel",valor:900}],HPV);
+  assert.equal(r.mes,303.33);assert.equal(r.meses,3);assert.equal(r.dia.toFixed(4),"10.0000");assert.equal(r.porCategoria.length,1); // 910÷3 · 910÷91 dias
+  assert.equal(gastoMedio([g("2026-12-10",50)],[],HPV),null);   // só mês em aberto: sem média, não zero
 });

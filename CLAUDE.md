@@ -397,3 +397,12 @@ Caso real (10/08/2026): a trava anti-base64 foi commitada em `89b1499` e reporta
 - **Modal nunca dentro de `Card`:** o `backdrop-filter` do Card prende `position:fixed` dentro dele (achado no teste).
 - **Incolink / ACIRT** (na tela: "Redundancy") = item de `supers` com `tipo:"incolink"` (sem `tipo` = super). Não rende dentro da conta: `resumoIncolink` trata variação + saques como contribuição. Dividendo anual cai no banco: receita comum com `superId`; os totais por ano saem dessas transações, nada é gravado em dobro. `contaPresa(tipo)` decide o que vai para `supers`.
 - **Dividendos:** `resumoDividendos` serve aos dois tipos. Super: `s.creditos[]`, só registro (o saldo do site já vem com ele; nunca vira transação). Redundancy: receitas com `superId`. A % (`pctDividendo`) usa `baseDiv`, senão a média dos saldos dos 12 meses, senão o saldo mais perto, e a tela diz qual. `rendInformado` ficou só para dado antigo.
+
+## Previsão de saldo — 31/12/2026
+
+- **Uma conta só:** `preverSaldo` (calc.mjs) monta os eventos e `projetarFluxo` soma. Aba **Previsão** e resumo do Dashboard passam por `dadosPrevisao` (App.jsx). Não criar outra projeção: ideias 4 (cenários) e 5 (patrimônio) partem daqui.
+- **Cartão:** o ponto de partida são só as contas de dinheiro. A dívida do cartão sai uma vez, no vencimento de cada fatura; pagamentos, estornos e saldo inicial abatem da mais antiga. Somar o saldo do cartão E a fatura conta em dobro.
+- **Recorrente vencida e não lançada** entra amanhã. Lançada em outro dia do mesmo mês não repete.
+- **`gastoMedio`:** 3 meses fechados, sem recorrentes, parcelas e movimentos internos. Sem mês fechado → `null`, nunca zero.
+- **Corrigidos em `ocorrenciasRecorrencia` (vale também para o push):** mensal com `inicio` de mais de ~17 meses sumia; quinzenal sem `inicio` ignorava `ultimoLanc` e podia errar a semana.
+- `pisoPrevisao` fica no perfil (sincroniza); `prev_gasto` só no aparelho.

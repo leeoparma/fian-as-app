@@ -8,7 +8,7 @@ import {
   totaisTransacoes, totalSuper, resumoSuper, resumoIncolink, resumoDividendos, converterEmSuper, desfazerSuper, saldoBanco as saldoBancoCalc, parcelaValor, parcelaData,
   calcSaldos as calcSaldosPure, calcDividas as calcDividasPure, totaisPorPessoa as totaisPorPessoaPure,
   salarioMensal, converteMoeda, taxaMensalSim, simularJuros,
-  semFotos, mesclarFotos, extraiFotosBase64, projetarFluxo,
+  semFotos, mesclarFotos, extraiFotosBase64, preverSaldo, gastoMedio,
   soAtivos, soEncerrados, encerrarInvestimento, casaProvento, proventosDoAtivo, valorMercado, mesclarSnapshot, separarRecorrentes,
   validaInvestimento, corretagemDeCompra, valorAplicado, validaProvento, backfillVinculoProvento, mesDe, mesKeyDe,
   resumoProventos, yieldCarteira, sanitizaFontes, marcaFonteLegado, limpaDyDeFonteDuvidosa, addDias, montarAgendaPush, pendentesRecorrencia,
@@ -314,8 +314,8 @@ const CAT_R_DEF=["Salário","Freelance","Investimentos","Aluguel","Dividendos","
 const TIPOS_INV=["Ações","FII","ETF","Cripto","Renda Fixa","Tesouro Direto","Outros"];
 const INDICES_RF=["CDI","IPCA","Selic","IGPM","Prefixado"];
 const MESES=["Jan","Fev","Mar","Abr","Mai","Jun","Jul","Ago","Set","Out","Nov","Dez"];
-const TABS=["Dashboard","Bancos","Lançamentos","Cartão","Investimentos","Metas","Análise","Splitwise","Relatórios"];
-const TAB_ICONES=["📊","🏦","🧾","💳","📈","🎯","🔍","👥","📄"];
+const TABS=["Dashboard","Bancos","Lançamentos","Cartão","Investimentos","Metas","Análise","Splitwise","Relatórios","Previsão"];
+const TAB_ICONES=["📊","🏦","🧾","💳","📈","🎯","🔍","👥","📄","🔮"];
 // Polimento global: tipografia nativa, foco visível nos campos,
 // microinterações nos botões e barra de rolagem discreta.
 const GS2=`
@@ -475,7 +475,7 @@ async function fetchPrecoReal(ticker, profileId, full=false) {
   return null;
 }
 
-const GS=`*{box-sizing:border-box;margin:0;padding:0;}body{background:${D.bg};color:${D.text};font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;}input,select,textarea{background:${D.bg3};color:${D.text};border:1px solid ${D.border2};border-radius:8px;padding:8px 12px;font-size:13px;width:100%;outline:none;transition:border-color .2s;}input:focus,select:focus{border-color:${D.green};}input::placeholder{color:${D.text3};}select option{background:${D.bg3};}::-webkit-scrollbar{width:4px;height:4px;}::-webkit-scrollbar-thumb{background:${D.border2};border-radius:2px;}:root{color-scheme:dark;}select{-webkit-appearance:none;appearance:none;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%2394a3b8' stroke-width='1.6'/%3E%3C/svg%3E")!important;background-repeat:no-repeat!important;background-position:right 10px center!important;padding-right:28px!important;}input[type=checkbox]{accent-color:${D.green};}.topo{position:sticky;top:8px;z-index:50;}.abas{display:flex;flex-wrap:wrap;justify-content:center;gap:2px;}.aba{flex-direction:row;font-size:11px;padding:8px 6px;}@media (max-width:600px){.topo{position:static;}.abas{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));}.aba{flex-direction:column;justify-content:center;font-size:10px;padding:7px 1px;min-height:46px;}input:not([type=checkbox]),select,textarea{font-size:16px!important;}}`;
+const GS=`*{box-sizing:border-box;margin:0;padding:0;}body{background:${D.bg};color:${D.text};font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;}input,select,textarea{background:${D.bg3};color:${D.text};border:1px solid ${D.border2};border-radius:8px;padding:8px 12px;font-size:13px;width:100%;outline:none;transition:border-color .2s;}input:focus,select:focus{border-color:${D.green};}input::placeholder{color:${D.text3};}select option{background:${D.bg3};}::-webkit-scrollbar{width:4px;height:4px;}::-webkit-scrollbar-thumb{background:${D.border2};border-radius:2px;}:root{color-scheme:dark;}select{-webkit-appearance:none;appearance:none;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%2394a3b8' stroke-width='1.6'/%3E%3C/svg%3E")!important;background-repeat:no-repeat!important;background-position:right 10px center!important;padding-right:28px!important;}input[type=checkbox]{accent-color:${D.green};}.topo{position:sticky;top:8px;z-index:50;}.abas{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:2px;}.aba{flex-direction:row;justify-content:center;font-size:11px;padding:8px 6px;}@media (max-width:600px){.topo{position:static;}.abas{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));}.aba{flex-direction:column;justify-content:center;font-size:10px;padding:7px 1px;min-height:46px;}input:not([type=checkbox]),select,textarea{font-size:16px!important;}}`;
 
 const GRAF_HELP={
   barras:"📊 Barras — receitas (verde) e despesas (vermelho) de cada um dos últimos 6 meses, lado a lado. Serve para comparar o que entrou e o que saiu, mês a mês.",
@@ -1494,6 +1494,85 @@ function BancoCard({b,data,setData,currency,extratoBanco,setExtratoBanco,onEdit}
     </div>}
     {b.limite>0&&<p style={{margin:"4px 0 0",fontSize:11,color:D.text3}}>Limite: {fmtM(b.limite,currency)}</p>}
   </Card>;
+}
+
+// ── Previsão de saldo ─────────────────────────────────────────────────────────
+// Toda a conta está em calc.mjs (preverSaldo/gastoMedio), com testes. Aba e
+// resumo do Dashboard passam por aqui, para nunca mostrarem números diferentes.
+function dadosPrevisao(data,{profileId,projSal,dias}){
+  const hojeStr=hojeLocal(),recs=data.recorrencias||[],salM=data.salario?salarioMensal(data.salario.valor,data.salario.freq):0;
+  const temRecReceita=recs.some(r=>r.tipo==="receita"),incluirSal=salM>0&&(projSal[profileId]!=null?projSal[profileId]:!temRecReceita);
+  const comGasto=!!(lsGet("prev_gasto")||{})[profileId]; // mesma escolha na aba e no resumo
+  const gm=gastoMedio(data.transacoes,recs,hojeStr),piso=Number.isFinite(data.pisoPrevisao)?data.pisoPrevisao:0;
+  const p=preverSaldo({bancos:data.bancos,transacoes:data.transacoes,recorrencias:recs,proventos:data.proventosAgendados||[],hojeStr,dias,piso,salarioMes:incluirSal?salM:0,gastoDia:comGasto&&gm?gm.dia:0});
+  return {p,piso,gm,comGasto,salM,incluirSal,temRecReceita,hojeStr};
+}
+const dBRcurta=d=>d.split("-").reverse().join("/");
+function AvisoPiso({p,piso,currency}){
+  return <p style={{fontSize:12,color:D.gold,margin:"0 0 6px",lineHeight:1.5}}>⚠️ Fica abaixo de {fmtM(piso,currency)} em {dBRcurta(p.abaixo[0].data)}. Menor saldo: <b>{fmtM(p.minimo.saldo,currency)}</b> em {dBRcurta(p.minimo.data)}.</p>;
+}
+function PrevisaoChart({diario,piso,currency,alto=130}){
+  const [sel,setSel]=useState(null);
+  const W=340,H=alto,pad=8,vals=diario.map(d=>d.saldo),max=Math.max(...vals,piso,0),min=Math.min(...vals,piso,0),r=(max-min)||1,n=diario.length-1||1;
+  const X=i=>pad+i/n*(W-pad*2),Y=v=>H-pad-(v-min)/r*(H-pad*2);
+  let d="";diario.forEach((p,i)=>{d+=i?`H${X(i).toFixed(1)}V${Y(p.saldo).toFixed(1)}`:`M${X(0)} ${Y(p.saldo).toFixed(1)}`;});
+  const mover=e=>{const b=e.currentTarget.getBoundingClientRect();setSel(Math.max(0,Math.min(n,Math.round(((e.clientX-b.left)/b.width*W-pad)/(W-pad*2)*n))));};
+  const s=diario[sel!=null&&sel<=n?sel:0];
+  return <div>
+    <p style={{margin:"0 0 2px",fontSize:12,color:D.text2}}>{sel?dBRcurta(s.data):"Hoje"}: <b style={{color:s.saldo>=piso?D.green:D.red}}>{fmtM(s.saldo,currency)}</b><span style={{color:D.text3}}>{sel?"":" · toque no gráfico para ver o dia"}</span></p>
+    <div style={{position:"relative"}}><svg viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" role="img" aria-label="Saldo previsto dia a dia" onPointerDown={mover} onPointerMove={mover} style={{width:"100%",height:H,display:"block",touchAction:"pan-y",cursor:"crosshair"}}>
+      <line x1={pad} x2={W-pad} y1={Y(piso)} y2={Y(piso)} stroke={D.gold} strokeWidth="1" strokeDasharray="4 4" vectorEffect="non-scaling-stroke"/>
+      <path vectorEffect="non-scaling-stroke" d={d} fill="none" stroke={D.green} strokeWidth="2" strokeLinejoin="round"/>
+      {sel!=null&&<line x1={X(sel)} x2={X(sel)} y1={pad} y2={H-pad} stroke={D.text3} strokeWidth="1" vectorEffect="non-scaling-stroke"/>}
+    </svg>{sel!=null&&<span style={{position:"absolute",left:`${X(sel)/W*100}%`,top:Y(s.saldo),width:9,height:9,borderRadius:9,transform:"translate(-50%,-50%)",background:s.saldo>=piso?D.green:D.red,pointerEvents:"none"}}/>}</div>
+    <div style={{display:"flex",justifyContent:"space-between",fontSize:11,color:D.text3}}><span>hoje</span><span style={{color:D.gold}}>- - {piso===0?"zero":`piso ${fmtM(piso,currency)}`}</span><span>{dBRcurta(diario[n].data)}</span></div>
+  </div>;
+}
+const HORIZONTES=[[3,90],[6,180],[12,365]]; // 3 meses = os 90 dias do resumo no Dashboard
+const ORIGEM_PREV={recorrente:"🔄 recorrente",fatura:"💳 fatura",provento:"📈 provento",lancado:"📌 já lançado"};
+function PrevisaoTab({data,setData,currency,profileId,projSal,setProjSal}){
+  const [meses,setMeses]=useState(3);const [mais,setMais]=useState(false);
+  const [gastoOn,setGastoOn]=useState(()=>!!(lsGet("prev_gasto")||{})[profileId]);
+  const dias=HORIZONTES.find(h=>h[0]===meses)[1];
+  const {p,piso,gm,salM,incluirSal,temRecReceita,hojeStr}=dadosPrevisao(data,{profileId,projSal,dias});
+  const [pisoTxt,setPisoTxt]=useState(piso?String(piso):"");
+  const salvaPiso=()=>{const v=parseFloat(pisoTxt),novo=Number.isFinite(v)?v:0;if(novo!==piso)setData(d=>({...d,pisoPrevisao:novo}));};
+  const lista=mais?p.eventos:p.eventos.slice(0,12),chk={margin:0,flexShrink:0,width:18,height:18,padding:0},lb={fontSize:12,color:D.text2,display:"flex",alignItems:"center",gap:8,cursor:"pointer",marginTop:10};
+  return <div style={{display:"flex",flexDirection:"column",gap:"1rem"}}>
+    <Card>
+      <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8,flexWrap:"wrap",marginBottom:10}}>
+        <p style={{margin:0,fontSize:15,fontWeight:700,color:D.text}}>🔮 Previsão de saldo</p>
+        <div role="group" aria-label="Período" style={{display:"flex",gap:6}}>{HORIZONTES.map(([m])=><button key={m} aria-pressed={meses===m} onClick={()=>{setMeses(m);setMais(false);}} style={{padding:"6px 10px",borderRadius:16,fontSize:12,cursor:"pointer",border:`1px solid ${meses===m?D.green:D.border2}`,background:meses===m?D.green+"22":"transparent",color:meses===m?D.green:D.text2,fontWeight:meses===m?700:400}}>{m} meses</button>)}</div>
+      </div>
+      <div style={{display:"grid",gridTemplateColumns:"repeat(3,minmax(0,1fr))",gap:8,marginBottom:10}}>
+        {[["Hoje nas contas",p.saldoHoje],[`Em ${meses} meses`,p.fim],["Menor saldo",p.minimo.saldo]].map(([l,v],i)=><div key={l} style={{background:D.bg3,borderRadius:8,padding:"8px 10px",minWidth:0}}><p style={{margin:0,fontSize:11,color:D.text3}}>{l}</p><p style={{margin:0,fontSize:14,fontWeight:700,color:i===0?D.text:v>=piso?D.green:D.red,overflowWrap:"anywhere"}}>{fmtM(v,currency)}</p></div>)}
+      </div>
+      {p.abaixo.length>0&&<AvisoPiso p={p} piso={piso} currency={currency}/>}
+      <PrevisaoChart key={meses} diario={p.diario} piso={piso} currency={currency} alto={170}/>
+      {meses>3&&<p style={{fontSize:11,color:D.text3,margin:"8px 0 0"}}>Depois de 3 meses é estimativa: supõe que nada muda nas suas contas.</p>}
+      <label style={{fontSize:12,color:D.text2,display:"block",marginTop:12}}>Avisar quando ficar abaixo de ({currency})<input type="number" inputMode="decimal" value={pisoTxt} placeholder="0" onChange={e=>setPisoTxt(e.target.value)} onBlur={salvaPiso} style={{marginTop:4}}/></label>
+      {gm&&<label style={lb}><input type="checkbox" style={chk} checked={gastoOn} onChange={e=>{lsSet("prev_gasto",{...(lsGet("prev_gasto")||{}),[profileId]:e.target.checked});setGastoOn(e.target.checked);}}/><span>Incluir gasto do dia a dia: {fmtM(gm.mes,currency)}/mês</span></label>}
+      {gm&&<p style={{fontSize:11,color:gastoOn?D.text3:D.gold,margin:"4px 0 0 26px",lineHeight:1.5}}>{gastoOn?"":"Sem isso, a previsão fica otimista. "}Média de {gm.meses} {gm.meses>1?"meses fechados":"mês fechado"}, sem recorrentes e parcelas: {gm.porCategoria.slice(0,3).map(c=>`${c.categoria} ${fmtM(c.mes,currency)}`).join(", ")}.</p>}
+      {salM>0&&<label style={lb}><input type="checkbox" style={chk} checked={incluirSal} onChange={e=>{const nv={...projSal,[profileId]:e.target.checked};setProjSal(nv);lsSet("proj_sal",nv);}}/><span>Incluir o salário configurado: {fmtM(salM,currency)}/mês, dividido por dia</span></label>}
+      {incluirSal&&temRecReceita&&<p style={{fontSize:11,color:D.gold,margin:"4px 0 0 26px"}}>Você também tem receita recorrente. Confira se não é o mesmo salário contado duas vezes.</p>}
+      {!incluirSal&&!temRecReceita&&<p style={{fontSize:12,color:D.gold,margin:"10px 0 0"}}>Nenhuma renda entra nesta previsão. Cadastre seu pagamento como recorrente de receita.</p>}
+      {p.avisos.cartoesSemData.length>0&&<p style={{fontSize:12,color:D.gold,margin:"10px 0 0"}}>{p.avisos.cartoesSemData.join(", ")}: sem dia de fechamento ou vencimento, então a dívida toda sai amanhã. Preencha em Bancos.</p>}
+      {p.avisos.quinzenalSemData.length>0&&<p style={{fontSize:12,color:D.gold,margin:"10px 0 0"}}>{p.avisos.quinzenalSemData.join(", ")}: quinzenal sem data de início, pode estar na semana errada. Preencha a primeira parcela em Recorrentes.</p>}
+    </Card>
+    <Card>
+      <p style={{margin:"0 0 6px",fontSize:14,fontWeight:700,color:D.text}}>O que entra e sai</p>
+      {p.eventos.length===0&&<p style={{fontSize:13,color:D.text3,margin:0}}>Nada previsto. Cadastre recorrentes em Lançamentos para a previsão funcionar.</p>}
+      {lista.map((e,i)=>{const novo=i===0||lista[i-1].data!==e.data,ultimo=i===lista.length-1||lista[i+1].data!==e.data;return <div key={i}>
+        {novo&&<p style={{margin:"10px 0 2px",fontSize:12,fontWeight:700,color:D.text2}}>{e.data===addDias(hojeStr,1)?"Amanhã":dBRcurta(e.data)}</p>}
+        <div style={{display:"flex",justifyContent:"space-between",gap:10,padding:"5px 0"}}>
+          <div style={{minWidth:0}}><p style={{margin:0,fontSize:13,color:D.text,overflowWrap:"anywhere"}}>{e.descricao}</p><p style={{margin:0,fontSize:11,color:e.vencida?D.gold:D.text3}}>{ORIGEM_PREV[e.origem]}{e.vencida?` · venceu em ${dBRcurta(e.vencida)}, ainda não lançada`:""}</p></div>
+          <span style={{fontSize:13,fontWeight:700,flexShrink:0,color:e.tipo==="receita"?D.green:D.red}}>{e.tipo==="receita"?"+":"−"}{fmtM(e.valor,currency)}</span>
+        </div>
+        {ultimo&&<p style={{margin:0,paddingBottom:6,fontSize:11,textAlign:"right",borderBottom:`1px solid ${D.border}`,color:e.saldo>=piso?D.text3:D.red}}>saldo no fim do dia {fmtM(e.saldo,currency)}</p>}
+      </div>;})}
+      {p.eventos.length>12&&<button onClick={()=>setMais(v=>!v)} style={{border:"none",background:"none",cursor:"pointer",color:D.green,fontSize:13,padding:"10px 0 0"}}>{mais?"▲ mostrar menos":`▼ ver todos (${p.eventos.length})`}</button>}
+    </Card>
+  </div>;
 }
 
 // ── Super ─────────────────────────────────────────────────────────────────────
@@ -6127,28 +6206,18 @@ function AppInner(){
           })()}
           {grafico==="linha"&&<LineChart data={lineData} currency={currency}/>}
         </Card>
-        {(()=>{ // 🔮 Projeção de caixa (90 dias) — matemática em calc.mjs, testada
-          const hs=hojeLocal();
-          const saldoHojeReal=data.bancos.reduce((a,b)=>a+(b.saldoInicial||0),0)+data.transacoes.reduce((a,t)=>(t.data&&t.data<=hs)?(a+(t.tipo==="receita"?(t.valor||0):-(t.valor||0))):a,0);
-          const salM=data.salario?salarioMensal(data.salario.valor,data.salario.freq):0;
-          const temRecReceita=(data.recorrencias||[]).some(r=>r.tipo==="receita");
-          const incluirSal=projSal[profileId]!=null?projSal[profileId]:(salM>0&&!temRecReceita);
-          const proj=projetarFluxo({saldoHoje:saldoHojeReal,hojeStr:hs,dias:90,txs:data.transacoes,recorrencias:data.recorrencias||[],salarioMes:incluirSal?salM:0});
-          const pts=proj.diario.filter((p,i)=>i%7===0||i===proj.diario.length-1).map(p=>({label:addDias(hs,p.off).slice(5).split("-").reverse().join("/"),v:p.saldo}));
+        {(()=>{ // 🔮 resumo da aba Previsão: mesma conta (dadosPrevisao), 90 dias
+          const {p,piso,gm,comGasto}=dadosPrevisao(data,{profileId,projSal,dias:90}),em=n=>p.diario[n].saldo;
           return <Card>
-            <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",flexWrap:"wrap",gap:6,marginBottom:6}}>
-              <Tip text="🔮 Projeta o saldo em caixa dos próximos 90 dias a partir do saldo REAL de hoje, somando: parcelas e lançamentos futuros já registrados (nas datas deles), recorrências (sem contar 2x as já lançadas) e, se ligado, o salário declarado pingando por dia. É projeção, não garantia — imprevistos não entram."><p style={{fontSize:14,fontWeight:700,color:D.text}}>🔮 Projeção de caixa <span style={{fontSize:10,color:D.text3,fontWeight:400}}>90 dias</span></p></Tip>
+            <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:6,marginBottom:6}}>
+              <p style={{margin:0,fontSize:14,fontWeight:700,color:D.text}}>🔮 Previsão de saldo <span style={{fontSize:11,color:D.text3,fontWeight:400}}>90 dias{gm&&!comGasto?", sem gasto do dia a dia":""}</span></p>
+              <Btn sm outline style={{flexShrink:0}} onClick={()=>setTab(9)}>Ver dia a dia</Btn>
             </div>
-            <div style={{display:"flex",gap:14,flexWrap:"wrap",fontSize:11,color:D.text3,marginBottom:4}}>
-              <span>hoje <b style={{color:D.text}}>{fmtM(saldoHojeReal,currency)}</b></span>
-              <span>30d <b style={{color:proj.d30>=0?D.green:D.red}}>{fmtM(proj.d30,currency)}</b></span>
-              <span>60d <b style={{color:proj.d60>=0?D.green:D.red}}>{fmtM(proj.d60,currency)}</b></span>
-              <span>90d <b style={{color:proj.d90>=0?D.green:D.red}}>{fmtM(proj.d90,currency)}</b></span>
+            <div style={{display:"flex",gap:14,flexWrap:"wrap",fontSize:12,color:D.text3,marginBottom:4}}>
+              {[["hoje",0],["30d",30],["60d",60],["90d",90]].map(([l,n])=><span key={l}>{l} <b style={{color:n===0?D.text:em(n)>=piso?D.green:D.red}}>{fmtM(em(n),currency)}</b></span>)}
             </div>
-            {salM>0&&<label style={{fontSize:10,color:D.text3,display:"flex",alignItems:"center",gap:6,margin:"0 0 6px",cursor:"pointer"}}><input type="checkbox" style={{margin:0,flexShrink:0,width:16,height:16,padding:0}} checked={incluirSal} onChange={e=>{const nv={...projSal,[profileId]:e.target.checked};setProjSal(nv);lsSet("proj_sal",nv);}}/><span>incluir salário ({fmtM(salM,currency)}/mês) na projeção</span></label>}
-            {proj.minimo.saldo<0&&<p style={{fontSize:11,color:D.gold,margin:"0 0 4px"}}>⚠️ Pode ficar negativo por volta de {proj.minimo.data.split("-").reverse().slice(0,2).join("/")} (mín. {fmtM(proj.minimo.saldo,currency)})</p>}
-            <LineChart data={pts} currency={currency}/>
-            {incluirSal&&temRecReceita&&<p style={{fontSize:10,color:D.gold,margin:"4px 0 0"}}>⚠️ Você tem recorrência de receita E o salário ligado — confira se não está contando a mesma renda 2x.</p>}
+            {p.abaixo.length>0&&<AvisoPiso p={p} piso={piso} currency={currency}/>}
+            <PrevisaoChart diario={p.diario} piso={piso} currency={currency}/>
           </Card>;
         })()}
         {data.orcamentos?.length>0&&(()=>{
@@ -6214,6 +6283,7 @@ function AppInner(){
       {tab===6&&<AnaliseTab data={data} setData={setData} investimentos={data.investimentos} profileId={profileId} market={profileId} currency={currency} userId={session?.user?.id}/>}
       {tab===7&&<SplitwiseTab currency={currency} userEmail={session?.user?.email} userId={session?.user?.id}/>}
       {tab===8&&<RelatoriosTab data={data} currency={currency}/>}
+      {tab===9&&<PrevisaoTab key={profileId} data={data} setData={setData} currency={currency} profileId={profileId} projSal={projSal} setProjSal={setProjSal}/>}
       {modalPush&&<Modal title="🔔 Notificações" onClose={()=>setModalPush(false)}>
         <p style={{fontSize:12,color:D.text2,marginTop:0,lineHeight:1.6}}>Receba um aviso na manhã do dia em que houver <b>provento a receber</b> ou <b>conta recorrente</b>. Ative em cada aparelho que quiser avisar.</p>
         <p style={{fontSize:11,color:D.text3,lineHeight:1.6}}>📱 iPhone: só funciona com o app instalado na <b>Tela de Início</b> e aberto por lá (iOS 16.4+). A notificação é enviada ~7h (Sydney).</p>
