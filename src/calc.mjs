@@ -594,6 +594,30 @@ export function compararCenario(entrada,ajustes,gm){
     marcos:[90,180,365].filter(d=>d<=dias).map(d=>({dias:d,antes:base.diario[d].saldo,depois:cen.diario[d].saldo,dif:Math.round((cen.diario[d].saldo-base.diario[d].saldo)*100)/100}))};
 }
 
+// ── Patrimônio projetado (31/12/2026) ────────────────────────────────────────
+// Tudo em dinheiro de HOJE: `taxa` é o rendimento ao ano ACIMA da inflação.
+//  · investido cresce com a taxa e recebe o aporte; contas só somam a poupança
+//    (a sobra de um mês não é esticada por anos).
+//  · fraco = aporte do mês fraco e taxa −3 · bom = aporte do mês bom e taxa +3.
+// Super e redundancy ficam FORA: não dá para contar com eles antes da hora.
+export const FAIXA_TAXA=3;
+export function projetarPatrimonio({contas=0,investido=0,min=0,max=0,poupanca=0,taxa=3,anos=10}){
+  const lo=Math.min(min,max),hi=Math.max(min,max),med=(lo+hi)/2,n=anos*12,mensal=t=>Math.pow(1+t/100,1/12)-1;
+  const linha=(ap,t)=>{const i=mensal(t),l=[investido];for(let m=1;m<=n;m++)l.push(l[m-1]*(1+i)+ap);return l;}; // aporte no fim do mês, como simularJuros
+  const f=linha(lo,taxa-FAIXA_TAXA),d=linha(med,taxa),b=linha(hi,taxa+FAIXA_TAXA);
+  return d.map((v,mes)=>{const c=contas+poupanca*mes;return {mes,fraco:c+f[mes],medio:c+v,bom:c+b[mes],contas:c,investido:v,aportado:(med+poupanca)*mes};});
+}
+// Soma países: [{pontos,fator}], fator = câmbio de hoje para a moeda da tela.
+export function somarProjecoes(lista){
+  return (lista[0]?.pontos||[]).map((p,i)=>Object.fromEntries(Object.keys(p).map(k=>[k,k==="mes"?p.mes:lista.reduce((a,x)=>a+x.pontos[i][k]*x.fator,0)])));
+}
+// Quanto sobra por mês segundo a previsão, com o gasto do dia a dia e sem
+// aplicações e transferências recorrentes (senão o aporte seria descontado 2x).
+export function sobraMensal(entrada,gm){
+  const p=preverSaldo({...entrada,dias:365,gastoDia:gm?gm.dia:0,recorrencias:(entrada.recorrencias||[]).filter(r=>r&&!CAT_INTERNAS.includes(r.categoria))});
+  return Math.round((p.fim-p.saldoHoje)/12*100)/100;
+}
+
 // Duplicatas de importação: ver conciliar() em src/extrato.mjs
 
 // ── Push: agenda de avisos (próximos N dias) ─────────────────────────────────

@@ -428,3 +428,11 @@ Caso real (10/08/2026): a trava anti-base64 foi commitada em `89b1499` e reporta
 - `rec.muda={desde,valor}` só existe dentro da simulação; a ocorrência já vencida mantém o valor antigo. Valor 0 = cancelar.
 - Cortar categoria liga o gasto do dia a dia nos DOIS lados; ligar só no cenário inventaria uma piora.
 - "Guardar" reduz o saldo das contas; o total guardado só aparece se as contas não ficarem negativas nos 12 meses.
+
+## Patrimônio projetado — 31/12/2026
+
+- `projetarPatrimonio` / `somarProjecoes` / `sobraMensal` (calc.mjs); `PatrimonioCard` na aba Previsão. Config em `perfil.projecao={min,max,poupanca,taxa}`, uma por país.
+- **Tudo em dinheiro de hoje:** `taxa` é rendimento ao ano ACIMA da inflação, hipótese editável (3), não dado de mercado. Fraco/bom = aporte do mês fraco/bom e taxa ∓3 pontos.
+- As contas NÃO esticam a sobra mensal por anos: ficam no saldo de hoje mais a poupança, sem ganho real. Super e redundancy ficam fora.
+- "3 países juntos" compara o plano com a sobra da previsão (`sobraMensal` ignora recorrentes de categoria interna, senão o aporte sairia duas vezes). Só faz sentido somado: a renda é ganha na Austrália e investida no Brasil.
+- Arrendamento da terra: a arrendatária está em recuperação judicial; tratar como renda que pode falhar (só no mês bom).

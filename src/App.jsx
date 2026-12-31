@@ -8,7 +8,7 @@ import {
   totaisTransacoes, totalSuper, resumoSuper, resumoIncolink, resumoDividendos, converterEmSuper, desfazerSuper, saldoBanco as saldoBancoCalc, parcelaValor, parcelaData,
   calcSaldos as calcSaldosPure, calcDividas as calcDividasPure, totaisPorPessoa as totaisPorPessoaPure,
   salarioMensal, converteMoeda, taxaMensalSim, simularJuros,
-  semFotos, mesclarFotos, extraiFotosBase64, preverSaldo, gastoMedio, cicloDe, orcamentoNoCiclo, compararCenario,
+  semFotos, mesclarFotos, extraiFotosBase64, preverSaldo, gastoMedio, cicloDe, orcamentoNoCiclo, compararCenario, projetarPatrimonio, somarProjecoes, sobraMensal, FAIXA_TAXA,
   soAtivos, soEncerrados, encerrarInvestimento, casaProvento, proventosDoAtivo, valorMercado, mesclarSnapshot, separarRecorrentes,
   validaInvestimento, corretagemDeCompra, valorAplicado, validaProvento, backfillVinculoProvento, mesDe, mesKeyDe,
   resumoProventos, yieldCarteira, sanitizaFontes, marcaFonteLegado, limpaDyDeFonteDuvidosa, addDias, montarAgendaPush, pendentesRecorrencia,
@@ -1603,7 +1603,71 @@ function CenarioCard({entrada,gm,piso,meses,currency}){
 }
 const HORIZONTES=[[3,90],[6,180],[12,365]]; // 3 meses = os 90 dias do resumo no Dashboard
 const ORIGEM_PREV={recorrente:"🔄 recorrente",fatura:"💳 fatura",provento:"📈 provento",lancado:"📌 já lançado"};
-function PrevisaoTab({data,setData,currency,profileId,projSal,setProjSal}){
+// ── Patrimônio no futuro ──
+const arred=v=>Math.round(v/100)*100; // centena: centavo daqui a 10 anos é falsa precisão
+function PatrimonioChart({hist,pontos,moeda}){
+  const [sel,setSel]=useState(null);
+  const W=340,H=170,pad=8,x0=hist.length?hist[0].mes:0,n=pontos.length-1,vals=[...hist.map(h=>h.v),...pontos.flatMap(p=>[p.fraco,p.bom])],max=Math.max(...vals,0),min=Math.min(...vals,0),r=(max-min)||1;
+  const X=m=>pad+(m-x0)/((n-x0)||1)*(W-pad*2),Y=v=>H-pad-(v-min)/r*(H-pad*2),pt=(m,v)=>`${X(m).toFixed(1)} ${Y(v).toFixed(1)}`;
+  const mover=e=>{const b=e.currentTarget.getBoundingClientRect(),m=Math.round(((e.clientX-b.left)/b.width*W-pad)/(W-pad*2)*(n-x0)+x0);setSel(Math.max(0,Math.min(n,m)));};
+  const s=sel!=null&&sel<=n?pontos[sel]:null,quando=m=>m===0?"Hoje":m<12?`Em ${m} ${m>1?"meses":"mês"}`:`Em ${Math.floor(m/12)} ano${m>=24?"s":""}${m%12?` e ${m%12} ${m%12>1?"meses":"mês"}`:""}`;
+  return <div>
+    <p style={{margin:"0 0 2px",fontSize:12,color:D.text2,minHeight:18}}>{s?<>{quando(s.mes)}: <b style={{color:D.green}}>{moeda(s.medio)}</b>{s.mes>0&&<span style={{color:D.text3}}> (de {moeda(s.fraco)} a {moeda(s.bom)})</span>}</>:<span style={{color:D.text3}}>Toque no gráfico para ver cada mês</span>}</p>
+    <svg viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" role="img" aria-label="Patrimônio projetado" onPointerDown={mover} onPointerMove={mover} style={{width:"100%",height:H,display:"block",touchAction:"pan-y",cursor:"crosshair"}}>
+      <path d={"M"+pontos.map(p=>pt(p.mes,p.bom)).join("L")+"L"+[...pontos].reverse().map(p=>pt(p.mes,p.fraco)).join("L")+"Z"} fill={D.green} opacity=".16"/>
+      {hist.length>0&&<path vectorEffect="non-scaling-stroke" d={"M"+[...hist.map(h=>pt(h.mes,h.v)),pt(0,pontos[0].medio)].join("L")} fill="none" stroke={D.green} strokeWidth="2" strokeLinejoin="round"/>}
+      <path vectorEffect="non-scaling-stroke" d={"M"+pontos.map(p=>pt(p.mes,p.medio)).join("L")} fill="none" stroke={D.green} strokeWidth="2" strokeDasharray="6 4"/>
+      {hist.length>0&&<line x1={X(0)} x2={X(0)} y1={pad} y2={H-pad} stroke={D.border2} strokeWidth="1" vectorEffect="non-scaling-stroke"/>}
+      {s&&<line x1={X(s.mes)} x2={X(s.mes)} y1={pad} y2={H-pad} stroke={D.text3} strokeWidth="1" vectorEffect="non-scaling-stroke"/>}
+    </svg>
+    <div style={{display:"flex",justifyContent:"space-between",fontSize:11,color:D.text3}}><span>{hist.length?`${-x0} ${x0<-1?"meses":"mês"} atrás`:"hoje"}</span><span>- - médio · faixa: fraco a bom</span><span>{n/12} ano{n>12?"s":""}</span></div>
+  </div>;
+}
+const baseProj=d=>({contas:(d.bancos||[]).reduce((a,b)=>a+saldoBancoCalc(b,d.transacoes||[]),0),investido:soAtivos(d.investimentos).reduce((a,b)=>a+valorMercado(b),0)});
+const cfgProj=d=>({min:0,max:0,poupanca:0,taxa:3,...(d.projecao||{})});
+function PatrimonioCard({data,setData,allData,cambio,currency,profileId,projSal}){
+  const [anos,setAnos]=useState(5);const [juntos,setJuntos]=useState(false);
+  const salvo=data.projecao,cfg=cfgProj(data),txt=v=>v?String(v):"";
+  const [f,setF]=useState(()=>({min:txt(cfg.min||data.aporteMensal),max:txt(cfg.max||data.aporteMensal),poupanca:txt(cfg.poupanca),taxa:String(cfg.taxa)}));
+  const salvar=()=>{const n=(v,z=0)=>{const x=parseFloat(String(v).replace(",","."));return Number.isFinite(x)?x:z;};
+    const min=Math.max(0,n(f.min)),max=Math.max(0,n(f.max)),novo={min:min||max,max:max||min,poupanca:Math.max(0,n(f.poupanca)),taxa:Math.max(-10,Math.min(20,n(f.taxa,3)))};
+    if(JSON.stringify(novo)!==JSON.stringify(salvo||null)&&(salvo||novo.min||novo.poupanca))setData(d=>({...d,projecao:novo}));};
+  const m=v=>fmtM(arred(v),currency).replace(/,00$/,""),perfil=pid=>({...EMPTY,...(pid===profileId?data:allData[pid]||{})});
+  const calc=useMemo(()=>{
+    const pids=juntos?PROFILES.map(p=>p.id):[profileId],um=pid=>{const d=perfil(pid);return {pontos:projetarPatrimonio({...baseProj(d),...cfgProj(d)}),fator:pid===profileId?1:converteMoeda(1,pid,{br:"BRL",au:"AUD",us:"USD"}[profileId],cambio)};};
+    if(juntos&&!cambio)return null;
+    const lista=pids.map(um),pontos=somarProjecoes(lista);
+    if(!juntos)return {pontos};
+    let sobra=0,plano=0,semGasto=false;
+    pids.forEach((pid,i)=>{const d=perfil(pid),c=cfgProj(d),pv=dadosPrevisao(d,{profileId:pid,projSal,dias:1});if(!pv.gm&&(d.recorrencias||[]).length)semGasto=true;sobra+=sobraMensal(pv.entrada,pv.gm)*lista[i].fator;plano+=((c.min+c.max)/2+c.poupanca)*lista[i].fator;});
+    return {pontos,sobra,plano,semGasto,semCfg:PROFILES.filter(p=>!perfil(p.id).projecao).map(p=>p.label)};
+  },[data,allData,cambio,juntos,profileId,projSal]);
+  const pontos=calc?.pontos,fim=pontos?.[anos*12],pronto=salvo||juntos,mesHoje=hojeLocal().slice(0,7),idx=k=>{const [a,b]=k.split("-").map(Number);return a*12+b;};
+  const hist=juntos?[]:(data.historico||[]).filter(h=>h.mes<mesHoje&&Number.isFinite(h.patrimonio)&&idx(h.mes)>=idx(mesHoje)-anos*12).map(h=>({mes:idx(h.mes)-idx(mesHoje),v:h.patrimonio-(Number.isFinite(h.super)?h.super:0)})).sort((a,b)=>a.mes-b.mes);
+  const campo=(k,l,ph)=><label style={{fontSize:12,color:D.text3,display:"block",minWidth:0}}>{l}<input type="number" inputMode="decimal" value={f[k]} placeholder={ph} onChange={e=>setF(x=>({...x,[k]:e.target.value}))} onBlur={salvar} style={{marginTop:4}}/></label>;
+  const bt=(on,l,fn)=><button key={l} aria-pressed={on} onClick={fn} style={{padding:"6px 10px",borderRadius:16,fontSize:12,cursor:"pointer",border:`1px solid ${on?D.green:D.border2}`,background:on?D.green+"22":"transparent",color:on?D.green:D.text2,fontWeight:on?700:400}}>{l}</button>;
+  const preso=totalSuper(data.supers);
+  return <Card>
+    <p style={{margin:0,fontSize:14,fontWeight:700,color:D.text}}>🌱 Patrimônio no futuro</p>
+    <p style={{fontSize:12,color:D.text3,margin:"4px 0 10px",lineHeight:1.5}}>Simulação em dinheiro de hoje, já sem a inflação. Não é promessa de rendimento.</p>
+    <div role="group" aria-label="Países" style={{display:"flex",gap:6,marginBottom:10}}>{bt(!juntos,PROFILES.find(p=>p.id===profileId).label,()=>setJuntos(false))}{bt(juntos,"3 países juntos",()=>setJuntos(true))}</div>
+    {!juntos&&<><p style={{fontSize:12,color:D.text2,margin:"0 0 6px"}}>Quanto você investe por mês ({currency})</p>
+      <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:8,alignItems:"end"}}>{campo("min","Mês fraco","0")}{campo("max","Mês bom","0")}{campo("poupanca","Mais na poupança","0")}{campo("taxa","Rende acima da inflação (% ao ano)","3")}</div></>}
+    {!pronto&&<p style={{fontSize:13,color:D.text2,margin:"12px 0 0"}}>Preencha quanto você investe para ver a projeção.</p>}
+    {juntos&&!calc&&<p style={{fontSize:13,color:D.gold,margin:0}}>Sem o câmbio de hoje não dá para somar os países. Tente de novo com internet.</p>}
+    {pronto&&calc&&<div style={{marginTop:juntos?0:14}}>
+      <div role="group" aria-label="Prazo" style={{display:"flex",gap:6,marginBottom:8}}>{[1,5,10].map(a=>bt(anos===a,`${a} ano${a>1?"s":""}`,()=>setAnos(a)))}</div>
+      <PatrimonioChart key={anos+"|"+juntos} hist={hist} pontos={pontos.slice(0,anos*12+1)} moeda={m}/>
+      <table style={{width:"100%",borderCollapse:"collapse",fontSize:12,marginTop:10}}><thead><tr>{["Em","Fraco","Médio","Bom"].map((h,i)=><th key={h} style={{textAlign:i?"right":"left",fontWeight:400,color:D.text3,fontSize:11,padding:"4px 0"}}>{h}</th>)}</tr></thead>
+        <tbody>{[0,1,5,10].map(a=>{const p=pontos[a*12];return <tr key={a} style={{borderTop:`1px solid ${D.border}`}}><td style={{padding:"7px 0",color:D.text2,whiteSpace:"nowrap"}}>{a?`${a} ano${a>1?"s":""}`:"Hoje"}</td>{[p.fraco,p.medio,p.bom].map((v,k)=><td key={k} style={{textAlign:"right",padding:"7px 0 7px 4px",color:k===1?D.green:D.text,fontWeight:k===1?700:400}}>{m(v)}</td>)}</tr>;})}</tbody></table>
+      <p style={{fontSize:12,color:D.text2,margin:"10px 0 0",lineHeight:1.6}}>No médio, em {anos} ano{anos>1?"s":""}: <b>{m(fim.contas)}</b> nas contas e <b>{m(fim.investido)}</b> investidos. Do que cresce, <b>{m(fim.aportado)}</b> sai do seu bolso e <b>{m(fim.medio-pontos[0].medio-fim.aportado)}</b> vem de rendimento.</p>
+      {juntos&&calc.plano>0&&<p style={{fontSize:12,color:calc.sobra>=calc.plano?D.green:D.gold,margin:"8px 0 0",lineHeight:1.6}}>{calc.sobra>=calc.plano?"✓":"⚠️"} O plano pede <b>{m(calc.plano)}</b> por mês, e pela sua previsão {calc.sobra>=0?<>sobram <b>{m(calc.sobra)}</b></>:<>faltam <b>{m(-calc.sobra)}</b></>}.{calc.sobra<calc.plano?" Do jeito que está cadastrado, o plano não cabe.":""} Renda que não está em Recorrentes, como hora extra, não entra nesta conta.{calc.semGasto?" Falta descontar o gasto do dia a dia: ainda não há mês fechado para calcular a média.":""}</p>}
+      {juntos&&calc.semCfg.length>0&&<p style={{fontSize:12,color:D.gold,margin:"8px 0 0"}}>{calc.semCfg.join(" e ")}: sem aporte preenchido, conta só o que já existe lá.</p>}
+      <p style={{fontSize:11,color:D.text3,margin:"8px 0 0",lineHeight:1.5}}>Fraco usa o mês fraco e rende {FAIXA_TAXA} pontos a menos por ano; bom usa o mês bom e rende {FAIXA_TAXA} a mais. A poupança entra sem ganho acima da inflação{juntos?", e o câmbio fica no de hoje":""}.{!juntos&&preso>0?` Fora da conta: ${m(preso)} em super e redundancy.`:juntos?" Super e redundancy ficam de fora.":""}</p>
+    </div>}
+  </Card>;
+}
+function PrevisaoTab({data,setData,currency,profileId,projSal,setProjSal,allData,cambio}){
   const [meses,setMeses]=useState(3);const [mais,setMais]=useState(false);
   const [gastoOn,setGastoOn]=useState(()=>!!(lsGet("prev_gasto")||{})[profileId]);
   const dias=HORIZONTES.find(h=>h[0]===meses)[1];
@@ -1633,6 +1697,7 @@ function PrevisaoTab({data,setData,currency,profileId,projSal,setProjSal}){
       {p.avisos.quinzenalSemData.length>0&&<p style={{fontSize:12,color:D.gold,margin:"10px 0 0"}}>{p.avisos.quinzenalSemData.join(", ")}: quinzenal sem data de início, pode estar na semana errada. Preencha a primeira parcela em Recorrentes.</p>}
     </Card>
     <CenarioCard entrada={entrada} gm={gm} piso={piso} meses={meses} currency={currency}/>
+    <PatrimonioCard data={data} setData={setData} allData={allData} cambio={cambio} currency={currency} profileId={profileId} projSal={projSal}/>
     <Card>
       <p style={{margin:"0 0 6px",fontSize:14,fontWeight:700,color:D.text}}>O que entra e sai</p>
       {p.eventos.length===0&&<p style={{fontSize:13,color:D.text3,margin:0}}>Nada previsto. Cadastre recorrentes em Lançamentos para a previsão funcionar.</p>}
@@ -6418,7 +6483,7 @@ function AppInner(){
       {tab===6&&<AnaliseTab data={data} setData={setData} investimentos={data.investimentos} profileId={profileId} market={profileId} currency={currency} userId={session?.user?.id}/>}
       {tab===7&&<SplitwiseTab currency={currency} userEmail={session?.user?.email} userId={session?.user?.id}/>}
       {tab===8&&<RelatoriosTab data={data} currency={currency}/>}
-      {tab===9&&<PrevisaoTab key={profileId} data={data} setData={setData} currency={currency} profileId={profileId} projSal={projSal} setProjSal={setProjSal}/>}
+      {tab===9&&<PrevisaoTab key={profileId} data={data} setData={setData} currency={currency} profileId={profileId} projSal={projSal} setProjSal={setProjSal} allData={allData} cambio={cambio}/>}
       {modalPush&&<Modal title="🔔 Notificações" onClose={()=>setModalPush(false)}>
         <p style={{fontSize:12,color:D.text2,marginTop:0,lineHeight:1.6}}>Receba um aviso na manhã do dia em que houver <b>provento a receber</b> ou <b>conta recorrente</b>. Ative em cada aparelho que quiser avisar.</p>
         <p style={{fontSize:11,color:D.text3,lineHeight:1.6}}>📱 iPhone: só funciona com o app instalado na <b>Tela de Início</b> e aberto por lá (iOS 16.4+). A notificação é enviada ~7h (Sydney).</p>

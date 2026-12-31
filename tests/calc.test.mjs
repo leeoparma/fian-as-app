@@ -28,7 +28,7 @@ tipoFii,metricasImovel,dyFii12m,tendenciaFii,filtraFii,FII_PADRAO,
 serieRendimentosFii,resumoRendimentosFii,serieRecortada,coberturaFfoFii,
 } from "../src/calc.mjs";
 import {conciliar} from "../src/extrato.mjs";
-import {cicloDe,orcamentoNoCiclo,compararCenario} from "../src/calc.mjs";
+import {cicloDe,orcamentoNoCiclo,compararCenario,projetarPatrimonio,somarProjecoes,sobraMensal} from "../src/calc.mjs";
 
 const aprox=(a,b,tol=0.01)=>assert.ok(Math.abs(a-b)<=tol,`esperado ~${b}, veio ${a}`);
 
@@ -2838,4 +2838,35 @@ test("cortar categoria liga o gasto do dia a dia nos dois lados",()=>{
 test("12 meses: três marcos, e dois ajustes somam",()=>{
   const r=cz([{tipo:"guardar",valor:100,frequencia:"mensal",desde:"2027-01-15"},{tipo:"novo",natureza:"receita",valor:300,frequencia:"mensal",desde:"2027-01-15"}],{dias:365});
   assert.deepEqual(r.marcos.map(m=>[m.dias,m.dif]),[[90,600],[180,1200],[365,2400]]);
+});
+
+// ── Patrimônio projetado (31/12/2026) ───────────────────────────────────────
+const perto2=(a,b,m)=>assert.ok(Math.abs(a-b)<0.01,`${m||""} ${a} ≠ ${b}`);
+test("patrimônio: sem aporte e taxa 0, o médio não sai do lugar; faixa é ±3 pontos",()=>{
+  const p=projetarPatrimonio({contas:1000,investido:10000,taxa:0});
+  assert.equal(p.length,121);perto2(p[0].fraco,11000);perto2(p[0].bom,11000);perto2(p[120].medio,11000);
+  perto2(p[12].bom,1000+10300,"1 ano a +3%");perto2(p[12].fraco,1000+9700,"1 ano a −3%");
+});
+test("patrimônio: taxa é ANUAL e o fraco, com taxa 3, só soma os aportes",()=>{
+  const p=projetarPatrimonio({investido:10000,min:500,max:1000,taxa:3});
+  perto2(p[120].fraco,10000+500*120);
+  perto2(projetarPatrimonio({investido:10000,taxa:3})[120].medio,10000*Math.pow(1.03,10));
+  // mesma conta do simulador que já existe no app
+  perto2(p[120].medio,simularJuros(10000,750,120,Math.pow(1.03,1/12)-1).saldo);perto2(p[120].bom,simularJuros(10000,1000,120,Math.pow(1.06,1/12)-1).saldo);
+});
+test("patrimônio: poupança vai para as contas, sem rendimento, e conta como aportado",()=>{
+  const p=projetarPatrimonio({contas:200,min:500,max:1000,poupanca:1000,taxa:3});
+  perto2(p[12].contas,12200);perto2(p[12].aportado,1750*12);perto2(p[12].medio,p[12].contas+p[12].investido);
+  assert.deepEqual(projetarPatrimonio({min:1000,max:500}),projetarPatrimonio({min:500,max:1000}),"ordem dos campos não importa");
+});
+test("somar países usa o câmbio de cada um",()=>{
+  const a=projetarPatrimonio({contas:100}),b=projetarPatrimonio({contas:360,poupanca:36});
+  const s=somarProjecoes([{pontos:a,fator:1},{pontos:b,fator:1/3.6}]);
+  perto2(s[0].medio,200);perto2(s[10].contas,300);assert.equal(s[10].mes,10);assert.deepEqual(somarProjecoes([]),[]);
+});
+test("sobra mensal: desconta o dia a dia e ignora aplicação recorrente",()=>{
+  const rec=(id,tipo,valor,categoria)=>({id,tipo,valor,categoria,descricao:id,frequencia:"mensal",inicio:"2027-01-10"});
+  const e={bancos:[cc],hojeStr:HPV,recorrencias:[rec("sal","receita",4000,"Salário"),rec("alu","despesa",2500,"Moradia"),rec("apl","despesa",700,"Aplicação")]};
+  assert.equal(sobraMensal(e,null),1500);
+  assert.equal(sobraMensal(e,{dia:12}),1500-365);
 });
