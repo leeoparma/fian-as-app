@@ -28,6 +28,7 @@ tipoFii,metricasImovel,dyFii12m,tendenciaFii,filtraFii,FII_PADRAO,
 serieRendimentosFii,resumoRendimentosFii,serieRecortada,coberturaFfoFii,
 } from "../src/calc.mjs";
 import {conciliar} from "../src/extrato.mjs";
+import {cicloDe,orcamentoNoCiclo} from "../src/calc.mjs";
 
 const aprox=(a,b,tol=0.01)=>assert.ok(Math.abs(a-b)<=tol,`esperado ~${b}, veio ${a}`);
 
@@ -2750,4 +2751,44 @@ test("gasto médio: 3 meses fechados, sem recorrente, parcela ou movimento inter
   const r=gastoMedio(t,[{id:"r",tipo:"despesa",descricao:"Aluguel",valor:900}],HPV);
   assert.equal(r.mes,303.33);assert.equal(r.meses,3);assert.equal(r.dia.toFixed(4),"10.0000");assert.equal(r.porCategoria.length,1); // 910÷3 · 910÷91 dias
   assert.equal(gastoMedio([g("2026-12-10",50)],[],HPV),null);   // só mês em aberto: sem média, não zero
+});
+
+// ── Orçamento pelo ciclo de pagamento (31/12/2026) ──────────────────────────
+// 31/12/2026 é quinta; pagamento às quartas → ciclo de 30/12 a 05/01.
+const QUA="2026-12-02",dsp=(data,valor,o)=>({id:data+valor,tipo:"despesa",categoria:"Alimentação",data,valor,...o});
+const oc=(o,x)=>orcamentoNoCiclo({categoria:"Alimentação",valor:200,periodo:"semanal",...o},{ancora:QUA,hojeStr:"2026-12-31",...x});
+test("ciclo semanal começa no dia do pagamento, inclusive nele e na véspera",()=>{
+  assert.deepEqual(cicloDe("semanal",QUA,"2026-12-31"),{ini:"2026-12-30",fim:"2027-01-05"});
+  assert.deepEqual(cicloDe("semanal",QUA,"2026-12-30"),{ini:"2026-12-30",fim:"2027-01-05"});
+  assert.deepEqual(cicloDe("semanal",QUA,"2026-12-29"),{ini:"2026-12-23",fim:"2026-12-29"});
+  assert.deepEqual(cicloDe("semanal","2027-06-02","2026-12-31"),{ini:"2026-12-30",fim:"2027-01-05"},"âncora no futuro");
+});
+test("ciclo quinzenal respeita a semana da âncora; mudança de horário não desloca",()=>{
+  assert.deepEqual(cicloDe("quinzenal","2026-12-30","2027-01-12"),{ini:"2026-12-30",fim:"2027-01-12"});
+  assert.deepEqual(cicloDe("quinzenal","2026-12-23","2027-01-05"),{ini:"2026-12-23",fim:"2027-01-05"});
+  assert.deepEqual(cicloDe("quinzenal","2026-03-25","2026-04-10"),{ini:"2026-04-08",fim:"2026-04-21"});
+});
+test("sem período é mês cheio, como sempre foi",()=>{
+  assert.deepEqual(cicloDe(undefined,QUA,"2026-12-31"),{ini:"2026-12-01",fim:"2026-12-31"});
+  assert.deepEqual(cicloDe("mensal",null,"2028-02-10"),{ini:"2028-02-01",fim:"2028-02-29"});
+  const r=orcamentoNoCiclo({categoria:"Alimentação",valor:400},{transacoes:[dsp("2026-12-01",50),dsp("2026-11-30",70)],hojeStr:"2026-12-31"});
+  assert.equal(r.gasto,50);assert.equal(r.dias,1);
+});
+test("orçamento semanal: só o ciclo e a categoria contam; por dia inclui hoje",()=>{
+  const r=oc({},{transacoes:[dsp("2026-12-29",90),dsp("2026-12-30",30),dsp("2026-12-31",50),dsp("2027-01-06",40),dsp("2026-12-31",99,{categoria:"Lazer"}),dsp("2026-12-31",15,{tipo:"receita"})]});
+  assert.equal(r.gasto,80);assert.equal(r.resta,120);assert.equal(r.dias,6);assert.equal(r.porDia,20); // 120÷6
+  assert.equal(r.pct,0.4); // 80 de 200: a tela mostrou 4000% (31/12/2026)
+});
+test("recorrente que ainda vence no ciclo sai do valor por dia, sem contar duas vezes",()=>{
+  const rec={id:"R",tipo:"despesa",categoria:"Alimentação",valor:60,frequencia:"semanal",diaSemana:"6",ultimoLanc:"2026-12-26"}; // sáb 02/01
+  let r=oc({},{transacoes:[dsp("2026-12-30",80)],recorrencias:[rec]});
+  assert.equal(r.aVencer,60);assert.equal(r.resta,120);assert.equal(r.porDia,10); // (120−60)÷6
+  r=oc({},{transacoes:[dsp("2026-12-30",80),dsp("2027-01-02",60,{recorrenciaId:"R"})],recorrencias:[rec]});
+  assert.equal(r.aVencer,0);assert.equal(r.gasto,140);assert.equal(r.porDia,10);
+  assert.equal(oc({},{recorrencias:[{...rec,pausada:true}]}).aVencer,0);
+  assert.equal(oc({},{recorrencias:[{...rec,tipo:"receita"}]}).aVencer,0);
+});
+test("estourou: por dia é zero, nunca negativo",()=>{
+  const r=oc({},{transacoes:[dsp("2026-12-31",250.1)]});
+  assert.equal(r.resta,-50.1);assert.equal(r.porDia,0);
 });

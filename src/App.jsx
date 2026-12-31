@@ -8,7 +8,7 @@ import {
   totaisTransacoes, totalSuper, resumoSuper, resumoIncolink, resumoDividendos, converterEmSuper, desfazerSuper, saldoBanco as saldoBancoCalc, parcelaValor, parcelaData,
   calcSaldos as calcSaldosPure, calcDividas as calcDividasPure, totaisPorPessoa as totaisPorPessoaPure,
   salarioMensal, converteMoeda, taxaMensalSim, simularJuros,
-  semFotos, mesclarFotos, extraiFotosBase64, preverSaldo, gastoMedio,
+  semFotos, mesclarFotos, extraiFotosBase64, preverSaldo, gastoMedio, cicloDe, orcamentoNoCiclo,
   soAtivos, soEncerrados, encerrarInvestimento, casaProvento, proventosDoAtivo, valorMercado, mesclarSnapshot, separarRecorrentes,
   validaInvestimento, corretagemDeCompra, valorAplicado, validaProvento, backfillVinculoProvento, mesDe, mesKeyDe,
   resumoProventos, yieldCarteira, sanitizaFontes, marcaFonteLegado, limpaDyDeFonteDuvidosa, addDias, montarAgendaPush, pendentesRecorrencia,
@@ -371,7 +371,7 @@ const mesKeyAtual=mesKeyDe(ANO_ATUAL,MES_ATUAL);
 // anterior (-1 = dez passado). Sem isto, em 1º/jan todo o ano anterior sumia da tela.
 const MESES_OPC=Array.from({length:24},(_,k)=>k-12);
 const rotuloMes=(i,curto)=>{const m=MESES[((i%12)+12)%12];return `${curto?m.slice(0,3):m} ${ANO_ATUAL+Math.floor(i/12)}`;};
-const EMPTY={transacoes:[],faturas:[],investimentos:[],metas:[],bancos:[],supers:[],orcamentos:[],recorrencias:[],dividendos:[],proventosAgendados:[],watchlist:[],alertas:[],historico:[],aporteMensal:0,salario:null,catD:[...CAT_D_DEF],catR:[...CAT_R_DEF]};
+const EMPTY={transacoes:[],faturas:[],investimentos:[],metas:[],bancos:[],supers:[],orcamentos:[],ancoraCiclo:null,recorrencias:[],dividendos:[],proventosAgendados:[],watchlist:[],alertas:[],historico:[],aporteMensal:0,salario:null,catD:[...CAT_D_DEF],catR:[...CAT_R_DEF]};
 const EMPTY_ALL={br:{...EMPTY},au:{...EMPTY}};
 const lsGet=k=>{try{const v=localStorage.getItem(k);return v?JSON.parse(v):null;}catch{return null;}};
 const lsSet=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v));}catch{}};
@@ -1499,6 +1499,27 @@ function BancoCard({b,data,setData,currency,extratoBanco,setExtratoBanco,onEdit}
 // ── Previsão de saldo ─────────────────────────────────────────────────────────
 // Toda a conta está em calc.mjs (preverSaldo/gastoMedio), com testes. Aba e
 // resumo do Dashboard passam por aqui, para nunca mostrarem números diferentes.
+// ── Orçamento por ciclo de pagamento ──
+const DIAS_SEM=["Domingo","Segunda","Terça","Quarta","Quinta","Sexta","Sábado"];
+const PERIODOS={mensal:"mês",semanal:"semana",quinzenal:"quinzena"},dm=d=>d.slice(8)+"/"+d.slice(5,7);
+const diaSemDe=d=>new Date(d+"T00:00:00").getDay();
+// Dia do pagamento sugerido: o da maior receita recorrente por semana/quinzena
+function ancoraSugerida(recs){
+  const r=(recs||[]).filter(x=>x.tipo==="receita"&&!x.pausada&&(x.frequencia==="semanal"||x.frequencia==="quinzenal")).sort((a,b)=>b.valor-a.valor)[0];
+  if(!r)return null;
+  if(r.inicio||r.ultimoLanc)return r.inicio||r.ultimoLanc;
+  const h=hojeLocal();return addDias(h,-((diaSemDe(h)-(+r.diaSemana||0)+7)%7));
+}
+function CamposCiclo({form,setForm,ancora}){
+  const h=hojeLocal(),p=form.periodo||"mensal",a=form.ancora||ancora;
+  const ini=a?cicloDe("semanal",a,h).ini:null; // última vez em que esse dia da semana passou
+  return <>
+    <label style={{fontSize:12,color:D.text3,marginTop:8,display:"block"}}>Período<select value={p} onChange={e=>setForm(f=>({...f,periodo:e.target.value}))} style={{marginTop:4}}><option value="mensal">Mensal (dia 1 ao fim do mês)</option><option value="semanal">Semanal, do pagamento ao próximo</option><option value="quinzenal">Quinzenal, do pagamento ao próximo</option></select></label>
+    {p!=="mensal"&&<label style={{fontSize:12,color:D.text3,marginTop:8,display:"block"}}>Dia do pagamento<select value={ini?diaSemDe(ini):""} onChange={e=>setForm(f=>({...f,ancora:addDias(h,-((diaSemDe(h)-(+e.target.value)+7)%7))}))} style={{marginTop:4}}><option value="" disabled>Selecione...</option>{DIAS_SEM.map((d,i)=><option key={i} value={i}>{d}</option>)}</select></label>}
+    {p==="quinzenal"&&ini&&<label style={{fontSize:12,color:D.text3,marginTop:8,display:"block"}}>Último pagamento<select value={cicloDe("quinzenal",a,h).ini} onChange={e=>setForm(f=>({...f,ancora:e.target.value}))} style={{marginTop:4}}>{[ini,addDias(ini,-7)].map(d=><option key={d} value={d}>{dBRcurta(d)}</option>)}</select></label>}
+    {p!=="mensal"&&<p style={{fontSize:11,color:D.text3,margin:"4px 0 0"}}>{ini?`Ciclo atual: ${dm(cicloDe(p,a,h).ini)} a ${dm(cicloDe(p,a,h).fim)}. `:""}O dia do pagamento vale para todos os orçamentos por semana ou quinzena.</p>}
+  </>;
+}
 function dadosPrevisao(data,{profileId,projSal,dias}){
   const hojeStr=hojeLocal(),recs=data.recorrencias||[],salM=data.salario?salarioMensal(data.salario.valor,data.salario.freq):0;
   const temRecReceita=recs.some(r=>r.tipo==="receita"),incluirSal=salM>0&&(projSal[profileId]!=null?projSal[profileId]:!temRecReceita);
@@ -2046,18 +2067,21 @@ ${paginas}
       r.ajustados?`✏️ ${r.ajustados} valor${r.ajustados!==1?"es corrigidos":" corrigido"} pelo do banco.`:"",
       r.ligadas?`↔ ${r.ligadas} ligada${r.ligadas!==1?"s":""} a lançamento que já existia na outra conta.`:""].filter(Boolean).join("\n\n"));
   }
+  const ancoraOrc=data.ancoraCiclo||ancoraSugerida(data.recorrencias);
   function saveOrc(){
     const cat=orcForm.categoria||catD[0];
     const val=parseFloat(orcForm.valor)||0;
     if(val<=0){alert("Defina um limite maior que zero.");return;}
-    setData(d=>{
-      const lista=d.orcamentos||[];
+    const periodo=orcForm.periodo||"mensal",ancora=orcForm.ancora||ancoraOrc;
+    if(periodo!=="mensal"&&!ancora){alert("Escolha o dia do pagamento.");return;}
+    setData(d0=>{
+      const d=periodo==="mensal"?d0:{...d0,ancoraCiclo:ancora},lista=d.orcamentos||[];
       // edição direta de um item existente (clicou no ✏️)
-      if(orcForm.editId) return {...d,orcamentos:lista.map(x=>x.id===orcForm.editId?{...x,categoria:cat,valor:val}:x)};
+      if(orcForm.editId) return {...d,orcamentos:lista.map(x=>x.id===orcForm.editId?{...x,categoria:cat,valor:val,periodo}:x)};
       // sem editId: se já existe orçamento dessa categoria, ATUALIZA (não duplica)
       const existe=lista.find(x=>x.categoria===cat);
-      if(existe) return {...d,orcamentos:lista.map(x=>x.categoria===cat?{...x,valor:val}:x)};
-      return {...d,orcamentos:[...lista,{id:uid(),categoria:cat,valor:val}]};
+      if(existe) return {...d,orcamentos:lista.map(x=>x.categoria===cat?{...x,valor:val,periodo}:x)};
+      return {...d,orcamentos:[...lista,{id:uid(),categoria:cat,valor:val,periodo}]};
     });
     setOrcForm({});
   }
@@ -2268,15 +2292,15 @@ ${paginas}
       <div style={{display:"flex",gap:8,justifyContent:"flex-end"}}><Btn outline color={D.text3} onClick={()=>setModal(null)}>Cancelar</Btn><Btn onClick={saveT}>Salvar</Btn></div>
     </Modal>}
 
-    {modalOrc&&<Modal title="🎯 Orçamentos mensais" onClose={()=>{setModalOrc(false);setOrcForm({});}}>
+    {modalOrc&&<Modal title="🎯 Orçamentos" onClose={()=>{setModalOrc(false);setOrcForm({});}}>
       {(data.orcamentos||[]).length>0&&<div style={{marginBottom:12}}>
         <p style={{fontSize:11,color:D.text3,marginBottom:6}}>Orçamentos atuais — ✏️ edita, 🗑 remove:</p>
         <div style={{display:"flex",flexDirection:"column",gap:6}}>
           {(data.orcamentos||[]).map(o=><div key={o.id} style={{display:"flex",alignItems:"center",justifyContent:"space-between",gap:8,background:D.bg3,borderRadius:8,padding:"7px 10px",border:orcForm.editId===o.id?`1px solid ${D.gold}`:`1px solid ${D.border}`}}>
             <span style={{fontSize:12,color:D.text2}}>{o.categoria}</span>
             <div style={{display:"flex",alignItems:"center",gap:10}}>
-              <span style={{fontSize:12,fontWeight:600,color:D.gold}}>{fmtM(o.valor,currency)}</span>
-              <button onClick={()=>setOrcForm({editId:o.id,categoria:o.categoria,valor:String(o.valor)})} style={{border:"none",background:"none",cursor:"pointer",fontSize:13,color:D.text3}}>✏️</button>
+              <span style={{fontSize:12,fontWeight:600,color:D.gold}}>{fmtM(o.valor,currency)}<span style={{color:D.text3,fontWeight:400}}>/{PERIODOS[o.periodo]||"mês"}</span></span>
+              <button aria-label={`Editar orçamento de ${o.categoria}`} onClick={()=>setOrcForm({editId:o.id,categoria:o.categoria,valor:String(o.valor),periodo:o.periodo})} style={{border:"none",background:"none",cursor:"pointer",fontSize:13,color:D.text3}}>✏️</button>
               <button onClick={()=>setData(d=>({...d,orcamentos:(d.orcamentos||[]).filter(x=>x.id!==o.id)}))} style={{border:"none",background:"none",cursor:"pointer",fontSize:13,color:D.red}}>🗑</button>
             </div>
           </div>)}
@@ -2285,7 +2309,8 @@ ${paginas}
       </div>}
       <p style={{fontSize:12,color:D.text2,fontWeight:600,margin:"0 0 6px"}}>{orcForm.editId?"Editar orçamento":"Novo orçamento"}</p>
       <label style={{fontSize:12,color:D.text3}}>Categoria<select value={orcForm.categoria||""} onChange={e=>setOrcForm(f=>({...f,categoria:e.target.value}))} style={{marginTop:4}}><option value="">Selecione...</option>{ordCat(catD).map(c=><option key={c}>{c}</option>)}</select></label>
-      <label style={{fontSize:12,color:D.text3,marginTop:8,display:"block"}}>Limite ({currency})<input type="number" value={orcForm.valor||""} onChange={e=>setOrcForm(f=>({...f,valor:e.target.value}))} style={{marginTop:4}}/></label>
+      <CamposCiclo form={orcForm} setForm={setOrcForm} ancora={ancoraOrc}/>
+      <label style={{fontSize:12,color:D.text3,marginTop:8,display:"block"}}>Limite por {PERIODOS[orcForm.periodo]||"mês"} ({currency})<input type="number" value={orcForm.valor||""} onChange={e=>setOrcForm(f=>({...f,valor:e.target.value}))} style={{marginTop:4}}/>{orcForm.periodo&&orcForm.periodo!=="mensal"&&parseFloat(orcForm.valor)>0&&<span style={{fontSize:11}}>Dá uns {fmtM(salarioMensal(parseFloat(orcForm.valor),orcForm.periodo),currency)} por mês</span>}</label>
       <div style={{display:"flex",gap:8,justifyContent:"flex-end",marginTop:10}}>
         {orcForm.editId&&<Btn outline color={D.text3} onClick={()=>setOrcForm({})}>Cancelar edição</Btn>}
         <Btn outline color={D.text3} onClick={()=>{setModalOrc(false);setOrcForm({});}}>Fechar</Btn>
@@ -6223,9 +6248,16 @@ function AppInner(){
         {data.orcamentos?.length>0&&(()=>{
           const sal=data.salario;
           const salMensal=sal?salarioMensal(sal.valor,sal.freq):0; // testado em calc.mjs
-          const orcTotal=data.orcamentos.reduce((a,o)=>a+(o.valor||0),0);
+          const noMes=mes===MES_ATUAL,porCiclo=o=>o.periodo==="semanal"||o.periodo==="quinzenal",limMes=o=>salarioMensal(o.valor,o.periodo);
+          const temCiclo=data.orcamentos.some(porCiclo),orcTotal=data.orcamentos.reduce((a,o)=>a+limMes(o),0);
+          // recebido e gasto do ciclo: a semana inteira, então o extra de sexta entra junto com o pagamento
+          const cic=temCiclo&&noMes?cicloDe(data.orcamentos.some(o=>o.periodo==="semanal")?"semanal":"quinzenal",data.ancoraCiclo,hojeLocal()):null;
+          const totCic=cic&&totaisTransacoes(data.transacoes.filter(t=>t.data>=cic.ini&&t.data<=cic.fim));
           const gastoOrcadas=data.orcamentos.reduce((a,o)=>a+txMes.filter(t=>t.tipo==="despesa"&&t.categoria===o.categoria).reduce((s,t)=>s+t.valor,0),0);
-          const linhas=data.orcamentos.map(o=>{const gasto=txMes.filter(t=>t.tipo==="despesa"&&t.categoria===o.categoria).reduce((a,t)=>a+t.valor,0);const pctReal=o.valor>0?gasto/o.valor*100:0;return {o,gasto,pctReal,resta:o.valor-gasto};}).sort((a,b)=>b.pctReal-a.pctReal);
+          const linhas=data.orcamentos.map(o=>{
+            // mês atual: ciclo de verdade, com ritmo por dia. Outro mês: gasto do mês contra o limite convertido.
+            if(noMes){const c=orcamentoNoCiclo(o,{transacoes:data.transacoes,recorrencias:data.recorrencias||[],ancora:data.ancoraCiclo,hojeStr:hojeLocal()});return {o,c,lim:o.valor,gasto:c.gasto,pctReal:c.pct*100,resta:c.resta};}
+            const lim=limMes(o),gasto=txMes.filter(t=>t.tipo==="despesa"&&t.categoria===o.categoria).reduce((a,t)=>a+t.valor,0);const pctReal=lim>0?gasto/lim*100:0;return {o,lim,gasto,pctReal,resta:lim-gasto};}).sort((a,b)=>b.pctReal-a.pctReal);
           // ── Recebido REAL do mês vs base configurada ────────────────────
           // O card usava só o salário configurado, o que quebra para quem é pago
           // por semana (mês com 5 pagamentos) ou recebe overtime: julho/2026 AU
@@ -6264,11 +6296,12 @@ function AppInner(){
               </div>
             </div>}
             <div style={{display:"flex",justifyContent:"space-between",fontSize:11,color:D.text3,marginBottom:4}}>
-              <span>Orçado: <b style={{color:D.text2}}>{fmtM(orcTotal,currency)}</b>{salMensal>0?` · ${Math.round(orcTotal/salMensal*100)}% do salário`:""}</span>
-              <span>gasto nas orçadas: <b style={{color:D.text2}}>{fmtM(gastoOrcadas,currency)}</b></span>
+              <span>Orçado{temCiclo?" (por mês)":""}: <b style={{color:D.text2}}>{fmtM(orcTotal,currency)}</b>{salMensal>0?` · ${Math.round(orcTotal/salMensal*100)}% do salário`:""}</span>
+              <span>gasto{temCiclo?" no mês":""} nas orçadas: <b style={{color:D.text2}}>{fmtM(gastoOrcadas,currency)}</b></span>
             </div>
             <div style={{background:D.bg3,borderRadius:4,height:6,overflow:"hidden",marginBottom:12}}><div style={{width:Math.min(100,orcTotal>0?gastoOrcadas/orcTotal*100:0)+"%",height:6,background:gastoOrcadas>orcTotal?D.red:D.green}}/></div>
-            {linhas.map(({o,gasto,pctReal,resta})=>{const pct=Math.min(100,pctReal);const cor=pctReal>90?D.red:pctReal>70?D.gold:D.green;return <div key={o.id} style={{marginBottom:10}}><div style={{display:"flex",justifyContent:"space-between",fontSize:12,marginBottom:3}}><span style={{color:D.text2}}>{o.categoria}</span><span style={{color:cor,fontWeight:600}}>{fmtM(gasto,currency)} / {fmtM(o.valor,currency)}</span></div><div style={{background:D.bg3,borderRadius:4,height:5,overflow:"hidden"}}><div style={{width:pct+"%",background:cor,height:5,borderRadius:4}}/></div><div style={{display:"flex",justifyContent:"space-between",marginTop:2}}><span style={{fontSize:10,color:resta<0?D.red:D.text3}}>{resta<0?`⚠️ estourou ${fmtM(-resta,currency)}`:`resta ${fmtM(resta,currency)}`}</span><span style={{fontSize:10,color:D.text3}}>{Math.round(pctReal)}%</span></div></div>;})}
+            {cic&&<p style={{margin:"0 0 12px",fontSize:12,color:D.text2,background:D.bg3,borderRadius:8,padding:"8px 10px",lineHeight:1.6}}>📅 Do pagamento ao próximo, {dm(cic.ini)} a {dm(cic.fim)}: recebido <b style={{color:D.green}}>{fmtM(totCic.receitas,currency)}</b>, gasto <b style={{color:D.red}}>{fmtM(totCic.despesas,currency)}</b></p>}
+            {linhas.map(({o,c,lim,gasto,pctReal,resta})=>{const pct=Math.min(100,pctReal);const cor=pctReal>90?D.red:pctReal>70?D.gold:D.green;return <div key={o.id} style={{marginBottom:10}}><div style={{display:"flex",justifyContent:"space-between",fontSize:12,marginBottom:3}}><span style={{color:D.text2}}>{o.categoria}{porCiclo(o)&&<span style={{fontSize:10,color:D.text3}}> {c?`${PERIODOS[o.periodo]} ${dm(c.ini)} a ${dm(c.fim)}`:"convertido para o mês"}</span>}</span><span style={{color:cor,fontWeight:600}}>{fmtM(gasto,currency)} / {fmtM(lim,currency)}</span></div><div style={{background:D.bg3,borderRadius:4,height:5,overflow:"hidden"}}><div style={{width:pct+"%",background:cor,height:5,borderRadius:4}}/></div><div style={{display:"flex",justifyContent:"space-between",marginTop:2}}><span style={{fontSize:10,color:resta<0?D.red:D.text3}}>{resta<0?`⚠️ estourou ${fmtM(-resta,currency)}`:`resta ${fmtM(resta,currency)}`}</span><span style={{fontSize:10,color:D.text3}}>{Math.round(pctReal)}%</span></div>{c&&resta>0&&<p style={{margin:"2px 0 0",fontSize:11,color:D.text2}}>{c.livre>0?c.dias===1?<><b>{fmtM(c.porDia,currency)}</b> para hoje, último dia</>:<><b>{fmtM(c.porDia,currency)} por dia</b> até {dm(c.fim)}</>:"Nada livre"}{c.aVencer>0?`, já separando ${fmtM(c.aVencer,currency)} de recorrente`:""}</p>}</div>;})}
           </Card>;
         })()}
         {data.bancos.length>0&&<Card><p style={{fontSize:13,fontWeight:700,color:D.text,marginBottom:8}}>Bancos</p><div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(150px,1fr))",gap:8}}>{data.bancos.map(b=>{const s=saldoBanco(b);return <div key={b.id} style={{background:D.bg3,borderRadius:10,padding:"10px 14px"}}><p style={{margin:0,fontSize:11,color:D.blue,fontWeight:600}}>🏦 {b.nome}</p><p style={{margin:"4px 0 0",fontSize:17,fontWeight:700,color:s>=0?D.green:D.red}}>{fmtM(s,currency)}</p></div>;})}</div></Card>}

@@ -186,6 +186,33 @@ export function salarioMensal(valor,freq){
   return freq==="semanal"?valor*52/12:freq==="quinzenal"?valor*26/12:freq==="anual"?valor/12:valor;
 }
 
+// ── Orçamento pelo ciclo de pagamento (31/12/2026) ───────────────────────────
+// `ancora` = uma data qualquer em que o pagamento caiu; dela saem o dia da semana
+// e, na quinzena, qual das duas semanas abre o ciclo. Sem `periodo` = mensal
+// (todo orçamento criado antes desta data).
+export function cicloDe(periodo,ancora,hojeStr){
+  if(periodo!=="semanal"&&periodo!=="quinzenal"){
+    const [y,m]=hojeStr.split("-").map(Number);
+    return {ini:`${mesDe(hojeStr)}-01`,fim:_ymdC(new Date(y,m,0))};
+  }
+  const n=periodo==="quinzenal"?14:7,a=ancora||"2026-01-05"; // sem âncora: segunda-feira
+  const ini=addDias(a,Math.floor((_diaN(hojeStr)-_diaN(a))/n)*n);
+  return {ini,fim:addDias(ini,n-1)};
+}
+// Gasto, resto e ritmo de um orçamento no ciclo atual. `aVencer` são as
+// recorrentes da categoria que ainda vão sair até o fim do ciclo: sem descontar,
+// o "por dia" mandaria gastar o dinheiro da conta que vence amanhã.
+export function orcamentoNoCiclo(o,{transacoes=[],recorrencias=[],ancora=null,hojeStr}){
+  const {ini,fim}=cicloDe(o.periodo,ancora,hojeStr),txs=transacoes.filter(t=>t&&t.data);
+  const gasto=txs.filter(t=>t.tipo==="despesa"&&t.categoria===o.categoria&&t.data>=ini&&t.data<=fim).reduce((s,t)=>s+_centP(t.valor),0);
+  const faltam=_diaN(fim)-_diaN(hojeStr);
+  const aVencer=recorrencias.filter(r=>r&&r.tipo==="despesa"&&r.categoria===o.categoria&&!r.pausada&&r.valor>0)
+    .reduce((s,r)=>s+_centP(r.valor)*datasAVencer(r,txs,hojeStr,faltam).datas.filter(([d])=>d>=ini&&d<=fim).length,0);
+  const resta=_centP(o.valor)-gasto,livre=resta-aVencer,dias=faltam+1; // hoje conta
+  return {ini,fim,dias,gasto:gasto/100,aVencer:aVencer/100,resta:resta/100,livre:livre/100,
+    porDia:livre>0?Math.floor(livre/dias)/100:0,pct:o.valor>0?gasto/_centP(o.valor):0}; // 0,4 = 40%
+}
+
 // ── Câmbio (consolidado multi-país) ──────────────────────────────────────────
 // cambio = {brl,aud,usd} = valor de 1 unidade de cada moeda EM BRL
 export function converteMoeda(valor,de,para,cambio){
@@ -400,7 +427,7 @@ export function ocorrenciasRecorrencia(rec,hojeStr,dias){
     return out;
   }
   if(freq==="semanal"||freq==="quinzenal"){
-    const alvo=rec.diaSemana!=null?rec.diaSemana:1;
+    const alvo=rec.diaSemana!=null?+rec.diaSemana:1;
     const passoDias=freq==="quinzenal"?14:7;
     if(freq==="quinzenal"&&rec.ultimoLanc){
       const [uy,um,ud]=rec.ultimoLanc.split("-").map(Number),fim=addDias(hojeStr,dias);
@@ -466,6 +493,15 @@ export function projetarFluxo({saldoHoje,hojeStr,dias=90,txs=[],recorrencias=[],
 //  · Recorrente vencida e não lançada entra amanhã: a conta ainda vai sair.
 // `avisos` diz à tela o que a previsão não consegue saber.
 const _centP=v=>Math.round((+v||0)*100);
+// Datas de uma recorrente que ainda vão sair: vencidas e não lançadas (true) e as
+// dos próximos `dias` que não têm lançamento. Usada pela previsão e pelo orçamento.
+function datasAVencer(r,txs,hojeStr,dias){
+  const minhas=txs.filter(t=>t.recorrenciaId===r.id).map(t=>t.data).sort(),ult=[r.ultimoLanc,minhas[minhas.length-1]].filter(Boolean).sort().pop();
+  const freq=r.frequencia||"mensal",folga=freq==="semanal"?3:6;
+  const jaTem=d=>freq==="mensal"?minhas.some(x=>mesDe(x)===mesDe(d)):minhas.some(x=>Math.abs(_diaN(x)-_diaN(d))<=folga);
+  return {semFase:freq==="quinzenal"&&!r.inicio&&!ult,
+    datas:[...pendentesRecorrencia(r,txs,hojeStr).map(d=>[d,true]),...ocorrenciasRecorrencia({...r,ultimoLanc:ult},hojeStr,dias).filter(d=>!jaTem(d)).map(d=>[d,false])]};
+}
 export function preverSaldo({bancos=[],transacoes=[],recorrencias=[],proventos=[],hojeStr,dias=91,salarioMes=0,gastoDia=0,piso=0}){
   const amanha=addDias(hojeStr,1),fim=addDias(hojeStr,dias);
   const cartoes=new Map(bancos.filter(b=>b.tipo==="cartão").map(b=>[b.id,b])),contas=new Set(bancos.filter(b=>b.tipo!=="cartão").map(b=>b.id));
@@ -480,11 +516,8 @@ export function preverSaldo({bancos=[],transacoes=[],recorrencias=[],proventos=[
   const noCartao=[];
   for(const r of recorrencias){
     if(!r||r.pausada||!(r.valor>0))continue;
-    const minhas=txs.filter(t=>t.recorrenciaId===r.id).map(t=>t.data).sort(),ult=[r.ultimoLanc,minhas[minhas.length-1]].filter(Boolean).sort().pop();
-    const freq=r.frequencia||"mensal",folga=freq==="semanal"?3:6;
-    if(freq==="quinzenal"&&!r.inicio&&!ult)avisos.quinzenalSemData.push(r.descricao);
-    const jaTem=d=>freq==="mensal"?minhas.some(x=>mesDe(x)===mesDe(d)):minhas.some(x=>Math.abs(_diaN(x)-_diaN(d))<=folga);
-    const datas=[...pendentesRecorrencia(r,txs,hojeStr).map(d=>[d,true]),...ocorrenciasRecorrencia({...r,ultimoLanc:ult},hojeStr,dias).filter(d=>!jaTem(d)).map(d=>[d,false])];
+    const {datas,semFase}=datasAVencer(r,txs,hojeStr,dias);
+    if(semFase)avisos.quinzenalSemData.push(r.descricao);
     for(const [d,vencida] of datas){
       if(cartoes.has(r.bancoId))noCartao.push({bancoId:r.bancoId,data:d,tipo:r.tipo,valor:r.valor});
       else add(d,r.tipo,r.valor,r.descricao,"recorrente",vencida?{vencida:d}:null);

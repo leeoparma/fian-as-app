@@ -406,3 +406,10 @@ Caso real (10/08/2026): a trava anti-base64 foi commitada em `89b1499` e reporta
 - **`gastoMedio`:** 3 meses fechados, sem recorrentes, parcelas e movimentos internos. Sem mês fechado → `null`, nunca zero.
 - **Corrigidos em `ocorrenciasRecorrencia` (vale também para o push):** mensal com `inicio` de mais de ~17 meses sumia; quinzenal sem `inicio` ignorava `ultimoLanc` e podia errar a semana.
 - `pisoPrevisao` fica no perfil (sincroniza); `prev_gasto` só no aparelho.
+
+## Orçamento pelo ciclo de pagamento — 31/12/2026
+
+- `orcamentos[].periodo`: `mensal` | `semanal` | `quinzenal`. **Ausente = mensal** (todo orçamento anterior a esta data).
+- `perfil.ancoraCiclo` (uma data em que o pagamento caiu) dá o dia da semana e a fase da quinzena; uma só por perfil. No AU do Leo: quarta, então o ciclo é quarta a terça e o overtime de sexta (em dinheiro) cai no mesmo ciclo.
+- `cicloDe` e `orcamentoNoCiclo` (calc.mjs). O "por dia" inclui hoje e desconta as recorrentes da categoria que ainda vencem no ciclo (`datasAVencer`, a mesma da previsão).
+- Mês diferente do atual no seletor: não há ciclo; o limite é convertido por `salarioMensal` e comparado ao gasto do mês. O total "Orçado" também é convertido.
