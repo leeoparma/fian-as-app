@@ -1724,10 +1724,12 @@ test("compoeFatorDiario: 3 dias de CDI a 0,05%/dia, 100% do índice", ()=>{
   const f=compoeFatorDiario(serie,"2026-01-01","2026-01-03",100);
   aprox(f,Math.pow(1.0005,3),0.000001);
 });
-test("compoeFatorDiario: 101,5% do CDI eleva cada fator diário (convenção ANBIMA)", ()=>{
-  const serie=[{data:"2026-01-01",valor:0.05}];
-  const f=compoeFatorDiario(serie,"2026-01-01","2026-01-01",101.5);
-  aprox(f,Math.pow(1.0005,1.015),0.000001);
+test("compoeFatorDiario: 101,5% do CDI multiplica a taxa do dia, não eleva à potência (C6, 31/12/2026)", ()=>{
+  const f=compoeFatorDiario([{data:"2026-01-01",valor:0.05}],"2026-01-01","2026-01-01",101.5);
+  assert.ok(Math.abs(f-1.0005075)<1e-12);
+  // CDB real de 2.680 a 105,5%: 19 dias úteis de 01/12 a 28/12 → o C6 mostra 2.707,41
+  const s=Array.from({length:19},(_,i)=>({data:`2026-12-${String(i+1).padStart(2,"0")}`,valor:0.050788}));
+  assert.ok(Math.abs(2680*compoeFatorDiario(s,"2026-12-01","2026-12-31",105.5)-2707.4156)<1e-3);
 });
 test("compoeFatorDiario: dias fora do período ou sem registro (fim de semana) são ignorados", ()=>{
   const serie=[{data:"2025-12-31",valor:0.05},{data:"2026-01-01",valor:0.05},{data:"2026-01-05",valor:0.05}];

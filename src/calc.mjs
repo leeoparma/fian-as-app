@@ -1510,14 +1510,15 @@ export function rentabilidadeAcoes(investimentos,historico,hoje=new Date()){
 // buscados, etc.), cai de volta para calcValorAtualRF — nunca finge precisão
 // que não tem.
 
-// Composição diária (CDI/Selic): convenção ANBIMA — "X% do índice" eleva CADA
-// fator diário a (pct/100). Dias sem registro na série (feriados/fins de
+// Composição diária (CDI/Selic): "X% do índice" multiplica a TAXA de cada dia por
+// pct/100. Até 31/12/2026 elevava o fator à potência pct/100, e o CDB de 2.409 a
+// 101,5% dava 2.913,0515 onde o C6 mostra 2.913,04; multiplicando dá 2.913,049. Dias sem registro na série (feriados/fins de
 // semana) são pulados — o índice diário só existe em dia útil.
 export function compoeFatorDiario(serieDiaria,dataIniStr,dataFimStr,pct=100){
   let fator=1;
   for(const p of (serieDiaria||[])){
     if(!p||!p.data||p.data<dataIniStr||p.data>dataFimStr)continue;
-    fator*=Math.pow(1+(p.valor||0)/100,pct/100);
+    fator*=1+(p.valor||0)/100*(pct/100);
   }
   return fator;
 }

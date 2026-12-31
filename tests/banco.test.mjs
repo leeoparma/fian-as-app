@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {compararRF,campos,dadosDoBanco,correcaoDoBanco,nomeDoBanco,semelhanca,taxaBanco,taxaApp} from "../src/banco.mjs";
+import {compararRF,naDataDoBanco,campos,dadosDoBanco,correcaoDoBanco,nomeDoBanco,semelhanca,taxaBanco,taxaApp} from "../src/banco.mjs";
 import {responder} from "../api/bancos.mjs";
 const IT="item-aaaa-1111",ENV={BANCOS_USER_ID:"leo",PLUGGY_CLIENT_ID:"cid",PLUGGY_CLIENT_SECRET:"SEGREDO",PLUGGY_ITEMS:IT};
 const R=(st,j)=>({ok:st<400,status:st,json:async()=>j});
@@ -107,4 +107,31 @@ test("correcaoDoBanco: muda só o que difere", ()=>{
   const b=B("x",7608.87,{aplicado:7457,inicio:"2026-11-03",taxa:104.5,vencimento:"2028-11-07"});
   assert.deepEqual(correcaoDoBanco(b,[{campo:"vencimento"}]),{vencimento:"2028-11-07"});
   assert.deepEqual(correcaoDoBanco(b,[{campo:"taxa"},{campo:"data da compra"}]),{indice:"CDI",rfTipo:"pct",pctIndice:104.5,taxaRF:0,data:"2026-11-03"});
+});
+
+// Valores reais do C6 em 31/12/2026: batem no centavo com a série até 28/12 (fechamento de 28/12).
+const REAIS=[["a",2409,"2025-08-06",101.5,2913.04,2908.5487],["b",192,"2025-08-04",101.5,232.43,232.0745],["c",2680,"2026-12-01",105.5,2707.41,2703.0678],["d",7457,"2026-11-03",104.5,7608.87,7596.7756]];
+const DIAS=["2026-12-22","2026-12-23","2026-12-24","2026-12-28","2026-12-29"]; // dias úteis com CDI de 0,050788%
+const valorReal=(id,d)=>{const r=REAIS.find(x=>x[0]===id);return r?r[5]*(1+0.00050788*r[3]/100)**DIAS.filter(x=>x>"2026-12-22"&&x<=d).length:NaN;};
+const parReal=(l=REAIS)=>compararRF(l.map(r=>A(r[0],valorReal(r[0],"2026-12-31"),{aplicado:r[1],data:r[2],pctIndice:r[3],vencimento:"2028-08-08"})),l.map(r=>B(r[0],r[4],{aplicado:r[1],inicio:r[2],taxa:r[3],fixa:0,vencimento:"2028-08-08"})));
+test("naDataDoBanco: no dia do banco, os 4 CDBs reais batem no centavo", ()=>{
+  const hoje=parReal();assert.equal(hoje.pares.length,4);assert.ok(Math.abs(hoje.difPares)>6);
+  const r=naDataDoBanco(hoje,valorReal,"2026-12-31");
+  assert.deepEqual([r.dia,r.iguais,r.difPares],["2026-12-28",4,0]);assert.deepEqual(r.pares.map(p=>p.dif),[0,0,0,0]);
+  assert.equal(r.totalApp,hoje.totalApp);
+});
+test("naDataDoBanco: menos de 3 batendo não prova o dia, e cadastro errado continua aparecendo", ()=>{
+  const dois=parReal(REAIS.slice(0,2)),r=naDataDoBanco(dois,valorReal,"2026-12-31");
+  assert.equal(r.dia,null);assert.deepEqual(r.pares,dois.pares);
+  const errado=(id,d)=>valorReal(id,d)*(id==="d"?1.002:1),e=naDataDoBanco(parReal(),errado,"2026-12-31");
+  assert.deepEqual([e.dia,e.iguais,e.pares[0].app.id,e.pares[0].normal],["2026-12-28",3,"d",false]);
+  assert.equal(naDataDoBanco(parReal(),valorReal,"2027-01-20").dia,null); // longe demais: não procura para sempre
+  assert.equal(naDataDoBanco(parReal(),()=>NaN,"2026-12-31").dia,null);
+});
+test("naDataDoBanco: mostra o valor do app naquele dia e ignora CDB que ainda não rendeu", ()=>{
+  const r=naDataDoBanco(parReal(),valorReal,"2026-12-31");
+  assert.deepEqual(r.pares.map(p=>p.app.valor-p.banco.bruto),[0,0,0,0]);
+  const novos=[["x",100],["y",200],["z",300]],c=compararRF(novos.map(([id,v])=>A(id,v,{aplicado:v,data:"2026-12-31"})),novos.map(([id,v])=>B(id,v,{aplicado:v,inicio:"2026-12-31"})));
+  assert.equal(c.pares.length,3);
+  assert.equal(naDataDoBanco(c,id=>novos.find(n=>n[0]===id)[1],"2026-12-31").dia,null);
 });

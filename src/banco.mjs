@@ -81,3 +81,24 @@ export function nomeDoBanco(b){
   const n=String(b.nome||"Renda fixa").replace(/\s*-\s*BANCO\s+/i," ").replace(/\s+S\.?\s?A\.?\s*$/i,"").trim(),t=txTaxa(taxaBanco(b));
   return t?`${n} ${t}`:n;
 }
+
+// ── Comparar no MESMO DIA (31/12/2026) ───────────────────────────────────────
+// O banco manda o valor de um dia anterior; o app calcula o de hoje. Aqui o dia do
+// banco é descoberto: UM dia só para todos, o que faz mais CDBs baterem no centavo.
+// Menos de 3 batendo pode ser coincidência → devolve cmp sem mexer (compara com hoje).
+// O C6 corta os centavos em vez de arredondar (7.608,878 → 7.608,87).
+const corta=v=>Math.floor(v*100+1e-6)/100,igual=(x,y)=>Math.abs(x-y)<0.005;
+export function naDataDoBanco(cmp,valorEm,hoje,voltar=10){
+  let dia=null,melhor=2;
+  for(let n=0;n<=voltar;n++){
+    const d=new Date(Date.UTC(+hoje.slice(0,4),hoje.slice(5,7)-1,+hoje.slice(8,10)-n)).toISOString().slice(0,10);
+    const k=cmp.pares.filter(p=>!p.semBruto&&p.banco.bruto>p.banco.aplicado&&igual(corta(valorEm(p.app.id,d)),p.banco.bruto)).length;
+    if(k>melhor){melhor=k;dia=d;}
+  }
+  if(!dia)return{...cmp,dia:null,iguais:0};
+  const pares=cmp.pares.map(p=>{
+    const v=corta(valorEm(p.app.id,dia)),b=p.semBruto?p.banco.liquido:p.banco.bruto,dif=c2(b-v);
+    return{...p,app:{...p.app,valor:v},dif,normal:Math.abs(dif)<=Math.max(1,b*0.0012)};
+  }).sort((x,y)=>Math.abs(y.dif)-Math.abs(x.dif));
+  return{...cmp,pares,dia,iguais:pares.filter(p=>igual(p.dif,0)).length,difPares:c2(pares.reduce((t,p)=>t+p.dif,0))};
+}

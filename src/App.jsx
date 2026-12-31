@@ -23,7 +23,7 @@ filtraFii, FII_PADRAO, serieRendimentosFii, resumoRendimentosFii, serieRecortada
 } from "./calc.mjs";
 import {buscarAjuda} from "./ajuda.mjs";
 import {SUPA_URL,SUPA_KEY} from "./supaPublico.mjs";
-import {compararRF,campos,dadosDoBanco,correcaoDoBanco,nomeDoBanco} from "./banco.mjs";
+import {compararRF,naDataDoBanco,campos,dadosDoBanco,correcaoDoBanco,nomeDoBanco} from "./banco.mjs";
 import {decodificar,parseOFX,parseCSV,parsePDF,montarLinhas,criarApelidos,casarRecorrencias,acharRegra,regraCasa,salvarRegra,categorizarItens,textoDeRegra,sugerirBanco,conciliar,acharIgual,aplicarImportacao,acharOutraPonta,lerValor} from "./extrato.mjs";
 import {criarSync,mesclar3} from "./sync.mjs";
 import pdfUrl from "pdfjs-dist/legacy/build/pdf.min.mjs?url";
@@ -2576,7 +2576,7 @@ ${paginas}
 
 // ── Investimentos Tab ─────────────────────────────────────────────────────────
 // Renda fixa do app × banco, pelo Pluggy Passport (api/bancos.mjs). Só mostra; não grava nada.
-function CompararBanco({ativos,currency,userId,contas,aoGravar}){
+function CompararBanco({ativos,currency,userId,contas,aoGravar,valorEm}){
   const [r,setR]=useState(null),[ocupado,setOcupado]=useState(false),[copiou,setCopiou]=useState(false),[debitar,setDebitar]=useState(false),[feito,setFeito]=useState(null);
   async function buscar(){
     setOcupado(true);
@@ -2588,7 +2588,7 @@ function CompararBanco({ativos,currency,userId,contas,aoGravar}){
   }
   const p={fontSize:12,color:D.text3,lineHeight:1.5,margin:"6px 0 0"},f=v=>fmtM(v,currency),sinal=v=>(v>0?"+":v<0?"−":"")+f(Math.abs(v));
   const msg={login:"Sua sessão venceu. Saia e entre de novo.",rede:"Sem conexão. Tente de novo.",sem_acesso:"Este login não é o autorizado a ver os dados do banco.",chave_recusada:"A Pluggy recusou a chave. Confira o Client ID e o Client Secret no Vercel.",pluggy_fora_do_ar:"A Pluggy não respondeu. Tente mais tarde.",login_fora_do_ar:"Não consegui conferir seu login agora. Tente mais tarde."};
-  const bancos=r?.bancos||[],comErro=bancos.filter(b=>!b.ok),cmp=r?.bancos?compararRF(ativos,bancos.flatMap(b=>b.investimentos)):null;
+  const bancos=r?.bancos||[],comErro=bancos.filter(b=>!b.ok),cmp=r?.bancos?naDataDoBanco(compararRF(ativos,bancos.flatMap(b=>b.investimentos)),valorEm,hojeLocal()):null,foraDoBanco=(cmp?.soApp||[]).reduce((t,a)=>t+a.valor,0);
   const mostra=v=>typeof v==="number"?f(v):/^\d{4}-\d{2}-\d{2}/.test(v)?dBRcurta(v.slice(0,10)):v;
   const linha=(k,a,b)=><div key={k} style={{display:"flex",justifyContent:"space-between",gap:8,padding:"6px 0",borderTop:`1px solid ${D.border}`,fontSize:12}}><span style={{color:D.text2,minWidth:0,overflowWrap:"anywhere"}}>{a}</span><span style={{whiteSpace:"nowrap",textAlign:"right"}}>{b}</span></div>;
   // Conta do app onde os outros CDBs deste banco já estão vinculados
@@ -2614,16 +2614,17 @@ function CompararBanco({ativos,currency,userId,contas,aoGravar}){
       {comErro.length>0&&<p style={{...p,color:D.gold}}>{comErro.length} banco{comErro.length>1?"s não responderam":" não respondeu"} ou precisa de nova autorização no Passport. A comparação abaixo está incompleta.</p>}
       {bancos.filter(b=>b.atualizado).map((b,i)=><p key={i} style={p}>{b.nome}: dados de {new Date(b.atualizado).toLocaleString("pt-BR",{day:"2-digit",month:"2-digit",hour:"2-digit",minute:"2-digit"})}</p>)}
       {cmp.pares.length>0?<div style={{marginTop:10}}>
-        <p style={{fontSize:13,fontWeight:700,color:D.text2,margin:"0 0 4px"}}>Encontrados nos dois ({cmp.pares.length}) · diferença <span style={{color:cmp.pares.every(x=>x.normal)?D.green:D.gold}}>{sinal(cmp.difPares)}</span></p>
+        <p style={{fontSize:13,fontWeight:700,color:D.text2,margin:"0 0 4px"}}>Encontrados nos dois ({cmp.pares.length}) · diferença <span style={{color:cmp.pares.every(x=>x.normal)?D.green:D.gold}}>{Math.abs(cmp.difPares)<0.005?"nenhuma":sinal(cmp.difPares)}</span></p>
+        {cmp.dia&&<p style={{...p,margin:"0 0 6px"}}>Comparando no mesmo dia: o valor do banco é de <b style={{color:D.text2}}>{dBRcurta(cmp.dia)}</b>. {cmp.iguais===cmp.pares.length?"Todos iguais, centavo por centavo.":`${cmp.iguais} de ${cmp.pares.length} iguais, centavo por centavo.`}</p>}
         {cmp.pares.map(x=>linha(x.app.id,<>{x.app.descricao}<br/><span style={{color:D.text3,fontSize:11}}>no banco: {x.banco.nome}{x.banco.vencimento?` · vence ${dBRcurta(x.banco.vencimento)}`:""}</span>{x.difere.map(c=><span key={c.campo} style={{display:"block",color:D.gold,fontSize:11}}>{c.campo}: app {mostra(c.app)}, banco {mostra(c.banco)}</span>)}{x.difere.length>0&&dadosDoBanco(x.banco)&&<div style={{marginTop:4}}><Btn sm outline onClick={()=>corrigir(x.app,x.banco,x.difere)}>Corrigir no app</Btn></div>}</>,<>
           <b style={{color:x.normal?D.green:D.gold}}>{x.normal?"✓ ":""}{Math.abs(x.dif)<0.005?"igual":sinal(x.dif)}</b><br/><span style={{color:D.text3,fontSize:11}}>app {f(x.app.valor)}<br/>banco {f(x.banco.bruto??x.banco.liquido)}{x.semBruto?" (líquido)":""}</span></>))}
-        <p style={p}>✓ = bate. O dado do banco costuma ser da véspera, então até uns 2 dias de juros de diferença é normal. + = o banco mostra mais que o app. Valores brutos, antes do imposto.</p>
+        <p style={p}>{cmp.dia?"✓ = bate. IPCA pode ter uma diferença pequena: cada banco estima a inflação do mês de um jeito.":"✓ = bate. O dado do banco costuma ser da véspera, então até uns 2 dias de juros de diferença é normal."} + = o banco mostra mais que o app. Valores brutos, antes do imposto.</p>
       </div>:<p style={{...p,color:D.gold}}>Nenhum ativo casou com segurança. Veja as duas listas abaixo.</p>}
       {cmp.soBanco.length>0&&<div style={{marginTop:10}}><p style={{fontSize:13,fontWeight:700,color:D.text2,margin:"0 0 4px"}}>Só no banco ({cmp.soBanco.length})</p>{conta&&<label style={{display:"flex",gap:8,alignItems:"flex-start",fontSize:12,color:D.text3,lineHeight:1.5,margin:"4px 0 6px",cursor:"pointer"}}><input type="checkbox" checked={debitar} onChange={e=>setDebitar(e.target.checked)} style={{width:16,height:16,flexShrink:0,marginTop:1}}/>Ao adicionar, tirar o valor da conta {conta.nome}. Marque só se o saldo dela no app ainda conta esse dinheiro.</label>}{cmp.soBanco.map((b,i)=>linha(b.id||i,<>{b.nome}<br/><span style={{color:D.text3,fontSize:11}}>{[b.inicio&&`desde ${dBRcurta(b.inicio)}`,b.aplicado!=null&&`aplicado ${f(b.aplicado)}`,b.taxa!=null&&`${b.taxa}% ${b.indice||""}`,b.fixa>0&&`${b.fixa}% ao ano`,b.vencimento&&`vence ${dBRcurta(b.vencimento)}`].filter(Boolean).join(" · ")}</span>{dadosDoBanco(b)?<div style={{display:"flex",flexWrap:"wrap",gap:6,marginTop:6,alignItems:"center"}}><Btn sm onClick={()=>adicionar(b)}>+ Adicionar ao app</Btn>
         {cmp.soApp.length>0&&<select value="" aria-label="Atualizar um ativo que já está no app" onChange={e=>{const a=cmp.soApp.find(x=>x.id===e.target.value);if(a)corrigir(a,b,campos(a,b).filter(c=>c.app!==c.banco));}} style={{width:"auto",maxWidth:210,padding:"5px 8px",fontSize:12}}><option value="">É um que já está no app…</option>{cmp.soApp.map(a=><option key={a.id} value={a.id}>{a.descricao} · {f(a.aplicado)}</option>)}</select>}</div>
         :<span style={{display:"block",color:D.gold,fontSize:11}}>O banco não mandou taxa, valor ou data. Cadastre à mão.</span>}</>,f(b.bruto??b.liquido)))}</div>}
       {cmp.soApp.length>0&&<div style={{marginTop:10}}><p style={{fontSize:13,fontWeight:700,color:D.text2,margin:"0 0 4px"}}>Só no app ({cmp.soApp.length})</p>{cmp.soApp.map(a=>linha(a.id,<>{a.descricao}<br/><span style={{color:D.text3,fontSize:11}}>{[a.data&&`desde ${dBRcurta(a.data)}`,`aplicado ${f(a.aplicado)}`,a.vencimento&&`vence ${dBRcurta(a.vencimento)}`].filter(Boolean).join(" · ")}</span></>,f(a.valor)))}<p style={p}>Pode ser de outro banco, já resgatado, ou com data, valor ou taxa diferente no cadastro.</p></div>}
-      {linha("t",<b>Total da renda fixa</b>,<><b style={{color:D.text}}>app {f(cmp.totalApp)}</b><br/><b style={{color:D.text}}>banco {f(cmp.totalBanco)}</b></>)}
+      {linha("t",<><b>Total da renda fixa</b><span style={{display:"block",color:D.text3,fontSize:11}}>O do app é o valor de hoje{foraDoBanco>0?` e inclui ${f(foraDoBanco)} que não está neste banco`:""}.</span></>,<><b style={{color:D.text}}>app {f(cmp.totalApp)}</b><br/><b style={{color:D.text}}>banco {f(cmp.totalBanco)}</b></>)}
     </>}
   </Card>;
 }
@@ -3197,7 +3198,7 @@ function InvestimentosTab({data,setData,currency,profileId,userId}){
         <div><p style={{margin:0,fontSize:14,fontWeight:700,color:D.text}}>🏛️ Renda Fixa</p><p style={{margin:0,fontSize:11,color:D.text3}}>Total: {fmtM(totalRF,currency)}</p></div>
         <Badge color={D.gold}>{rendaFixa.length} ativos</Badge>
       </div>
-      {profileId==="br"&&<CompararBanco currency={currency} userId={userId} contas={data.bancos} aoGravar={gravarDoBanco} ativos={rendaFixa.map(i=>({id:i.id,bancoId:i.bancoId,descricao:i.descricao||i.tipo,valor:calcValorAtualRFHistorico(i,seriesBCB,new Date()).valor,aplicado:valorAplicado(i),data:i.data,vencimento:i.vencimento,indice:i.indice,rfTipo:i.rfTipo,pctIndice:i.pctIndice,taxaRF:i.taxaRF}))}/>}
+      {profileId==="br"&&<CompararBanco currency={currency} userId={userId} contas={data.bancos} aoGravar={gravarDoBanco} valorEm={(id,dia)=>{const i=rendaFixa.find(x=>x.id===id);return i?calcValorAtualRFHistorico(i,seriesBCB,new Date(dia+"T12:00:00")).valor:NaN;}} ativos={rendaFixa.map(i=>({id:i.id,bancoId:i.bancoId,descricao:i.descricao||i.tipo,valor:calcValorAtualRFHistorico(i,seriesBCB,new Date()).valor,aplicado:valorAplicado(i),data:i.data,vencimento:i.vencimento,indice:i.indice,rfTipo:i.rfTipo,pctIndice:i.pctIndice,taxaRF:i.taxaRF}))}/>}
       <InvList invs={rendaFixa} emptyMsg="Nenhum ativo de renda fixa cadastrado."/>
     </div>}
 
