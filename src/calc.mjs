@@ -554,16 +554,19 @@ export function preverSaldo({bancos=[],transacoes=[],recorrencias=[],proventos=[
 // fora o que a previsão já conta de outro jeito: recorrentes, parcelas e
 // movimentos internos. Recorrente antiga pode não ter `recorrenciaId`, então
 // também sai o que tem o mesmo nome ou o mesmo valor de uma recorrente.
-export function gastoMedio(transacoes,recorrencias,hojeStr){
+// `fora` = categorias que o usuário desmarcou por não se repetirem (compra de um
+// bem, taxa única). `todas` traz a lista inteira, com os meses em que apareceram.
+export function gastoMedio(transacoes,recorrencias,hojeStr,fora=[]){
   const norm=s=>String(s||"").normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase().replace(/[^a-z0-9]+/g," ").trim();
   const [y,m]=hojeStr.split("-").map(Number),desp=(transacoes||[]).filter(t=>t&&t.data&&t.tipo==="despesa"&&!CAT_INTERNAS.includes(t.categoria));
   const comeco=desp.map(t=>mesDe(t.data)).sort()[0],meses=[1,2,3].map(n=>mesKeyDe(y,m-1-n)).filter(k=>comeco&&k>=comeco);
   if(!meses.length)return null;
   const recs=(recorrencias||[]).filter(r=>r&&r.tipo==="despesa"),fixa=t=>t.recorrenciaId||t.parceladoId||recs.some(r=>_centP(r.valor)===_centP(t.valor)||(norm(r.descricao)&&norm(r.descricao)===norm(t.descricao)));
-  const cat={};let tot=0;
-  for(const t of desp)if(meses.includes(mesDe(t.data))&&!fixa(t)){cat[t.categoria||"Outros"]=(cat[t.categoria||"Outros"]||0)+_centP(t.valor);tot+=_centP(t.valor);}
+  const cat={},em={};let tot=0;
+  for(const t of desp)if(meses.includes(mesDe(t.data))&&!fixa(t)){const c=t.categoria||"Outros";cat[c]=(cat[c]||0)+_centP(t.valor);(em[c]=em[c]||new Set()).add(mesDe(t.data));if(!fora.includes(c))tot+=_centP(t.valor);}
   const n=meses.length,diasTot=meses.reduce((a,k)=>{const [ay,am]=k.split("-").map(Number);return a+new Date(ay,am,0).getDate();},0);
-  return {mes:Math.round(tot/n)/100,dia:tot/100/diasTot,meses:n,porCategoria:Object.entries(cat).map(([categoria,v])=>({categoria,mes:Math.round(v/n)/100})).sort((a,b)=>b.mes-a.mes)};
+  const todas=Object.entries(cat).map(([categoria,v])=>({categoria,mes:Math.round(v/n)/100,em:[...em[categoria]].sort(),fora:fora.includes(categoria)})).sort((a,b)=>b.mes-a.mes);
+  return {mes:Math.round(tot/n)/100,dia:tot/100/diasTot,meses:n,porCategoria:todas.filter(c=>!c.fora).map(({categoria,mes})=>({categoria,mes})),todas};
 }
 
 // ── Cenários "e se" (31/12/2026) ─────────────────────────────────────────────

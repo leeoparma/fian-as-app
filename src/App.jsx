@@ -371,7 +371,7 @@ const mesKeyAtual=mesKeyDe(ANO_ATUAL,MES_ATUAL);
 // anterior (-1 = dez passado). Sem isto, em 1º/jan todo o ano anterior sumia da tela.
 const MESES_OPC=Array.from({length:24},(_,k)=>k-12);
 const rotuloMes=(i,curto)=>{const m=MESES[((i%12)+12)%12];return `${curto?m.slice(0,3):m} ${ANO_ATUAL+Math.floor(i/12)}`;};
-const EMPTY={transacoes:[],faturas:[],investimentos:[],metas:[],bancos:[],supers:[],bens:[],orcamentos:[],ancoraCiclo:null,regrasImportacao:[],recorrencias:[],dividendos:[],proventosAgendados:[],watchlist:[],alertas:[],historico:[],aporteMensal:0,salario:null,catD:[...CAT_D_DEF],catR:[...CAT_R_DEF]};
+const EMPTY={transacoes:[],faturas:[],investimentos:[],metas:[],bancos:[],supers:[],bens:[],orcamentos:[],ancoraCiclo:null,regrasImportacao:[],gastoFora:[],recorrencias:[],dividendos:[],proventosAgendados:[],watchlist:[],alertas:[],historico:[],aporteMensal:0,salario:null,catD:[...CAT_D_DEF],catR:[...CAT_R_DEF]};
 const EMPTY_ALL={br:{...EMPTY},au:{...EMPTY}};
 const lsGet=k=>{try{const v=localStorage.getItem(k);return v?JSON.parse(v):null;}catch{return null;}};
 const lsSet=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v));}catch{}};
@@ -1524,7 +1524,7 @@ function dadosPrevisao(data,{profileId,projSal,dias}){
   const hojeStr=hojeLocal(),recs=data.recorrencias||[],salM=data.salario?salarioMensal(data.salario.valor,data.salario.freq):0;
   const temRecReceita=recs.some(r=>r.tipo==="receita"),incluirSal=salM>0&&(projSal[profileId]!=null?projSal[profileId]:!temRecReceita);
   const comGasto=!!(lsGet("prev_gasto")||{})[profileId]; // mesma escolha na aba e no resumo
-  const gm=gastoMedio(data.transacoes,recs,hojeStr),piso=Number.isFinite(data.pisoPrevisao)?data.pisoPrevisao:0;
+  const gm=gastoMedio(data.transacoes,recs,hojeStr,data.gastoFora||[]),piso=Number.isFinite(data.pisoPrevisao)?data.pisoPrevisao:0;
   const entrada={bancos:data.bancos,transacoes:data.transacoes,recorrencias:recs,proventos:data.proventosAgendados||[],hojeStr,dias,piso,salarioMes:incluirSal?salM:0,gastoDia:comGasto&&gm?gm.dia:0},p=preverSaldo(entrada);
   return {p,entrada,piso,gm,comGasto,salM,incluirSal,temRecReceita,hojeStr};
 }
@@ -1668,7 +1668,7 @@ function PatrimonioCard({data,setData,allData,cambio,currency,profileId,projSal}
   </Card>;
 }
 function PrevisaoTab({data,setData,currency,profileId,projSal,setProjSal,allData,cambio}){
-  const [meses,setMeses]=useState(3);const [mais,setMais]=useState(false);
+  const [meses,setMeses]=useState(3);const [mais,setMais]=useState(false);const [verCat,setVerCat]=useState(false);
   const [gastoOn,setGastoOn]=useState(()=>!!(lsGet("prev_gasto")||{})[profileId]);
   const dias=HORIZONTES.find(h=>h[0]===meses)[1];
   const {p,entrada,piso,gm,salM,incluirSal,temRecReceita,hojeStr}=dadosPrevisao(data,{profileId,projSal,dias});
@@ -1689,7 +1689,14 @@ function PrevisaoTab({data,setData,currency,profileId,projSal,setProjSal,allData
       {meses>3&&<p style={{fontSize:11,color:D.text3,margin:"8px 0 0"}}>Depois de 3 meses é estimativa: supõe que nada muda nas suas contas.</p>}
       <label style={{fontSize:12,color:D.text2,display:"block",marginTop:12}}>Avisar quando ficar abaixo de ({currency})<input type="number" inputMode="decimal" value={pisoTxt} placeholder="0" onChange={e=>setPisoTxt(e.target.value)} onBlur={salvaPiso} style={{marginTop:4}}/></label>
       {gm&&<label style={lb}><input type="checkbox" style={chk} checked={gastoOn} onChange={e=>{lsSet("prev_gasto",{...(lsGet("prev_gasto")||{}),[profileId]:e.target.checked});setGastoOn(e.target.checked);}}/><span>Incluir gasto do dia a dia: {fmtM(gm.mes,currency)}/mês</span></label>}
-      {gm&&<p style={{fontSize:11,color:gastoOn?D.text3:D.gold,margin:"4px 0 0 26px",lineHeight:1.5}}>{gastoOn?"":"Sem isso, a previsão fica otimista. "}Média de {gm.meses} {gm.meses>1?"meses fechados":"mês fechado"}, sem recorrentes e parcelas: {gm.porCategoria.slice(0,3).map(c=>`${c.categoria} ${fmtM(c.mes,currency)}`).join(", ")}.</p>}
+      {gm&&<div style={{margin:"4px 0 0 26px"}}>
+        <p style={{fontSize:11,color:gastoOn?D.text3:D.gold,margin:0,lineHeight:1.5}}>{gastoOn?"":"Sem isso, a previsão fica otimista. "}Média de {gm.meses>1?`${gm.meses} meses fechados`:"1 mês fechado"}, sem recorrentes e parcelas.</p>
+        <button aria-expanded={verCat} onClick={()=>setVerCat(v=>!v)} style={{border:"none",background:"none",cursor:"pointer",color:D.green,fontSize:12,padding:"6px 0"}}>{verCat?"▲ fechar categorias":`▼ escolher categorias (${gm.porCategoria.length} de ${gm.todas.length})`}</button>
+        {verCat&&<div style={{background:D.bg3,borderRadius:8,padding:"8px 10px"}}>
+          <p style={{fontSize:11,color:D.text3,margin:"0 0 4px",lineHeight:1.5}}>Desmarque o que não se repete todo mês, como a compra de um bem ou uma taxa única. Vale na previsão, no “E se” e no patrimônio.</p>
+          {gm.todas.map(c=>{const pontual=gm.meses>1&&c.em.length===1;return <label key={c.categoria} style={{...lb,marginTop:0,padding:"6px 0",borderTop:`1px solid ${D.border}`}}><input type="checkbox" style={chk} checked={!c.fora} onChange={()=>setData(d=>{const f=d.gastoFora||[];return {...d,gastoFora:f.includes(c.categoria)?f.filter(x=>x!==c.categoria):[...f,c.categoria]};})}/><span style={{flex:1,minWidth:0,overflowWrap:"anywhere",color:c.fora?D.text3:D.text}}>{c.categoria}{pontual&&<span style={{display:"block",fontSize:11,color:D.gold}}>só em {MESES[+c.em[0].slice(5)-1].toLowerCase()}: pode ser gasto único</span>}</span><span style={{flexShrink:0,color:c.fora?D.text3:D.text,textDecoration:c.fora?"line-through":"none"}}>{fmtM(c.mes,currency)}/mês</span></label>;})}
+        </div>}
+      </div>}
       {salM>0&&<label style={lb}><input type="checkbox" style={chk} checked={incluirSal} onChange={e=>{const nv={...projSal,[profileId]:e.target.checked};setProjSal(nv);lsSet("proj_sal",nv);}}/><span>Incluir o salário configurado: {fmtM(salM,currency)}/mês, dividido por dia</span></label>}
       {incluirSal&&temRecReceita&&<p style={{fontSize:11,color:D.gold,margin:"4px 0 0 26px"}}>Você também tem receita recorrente. Confira se não é o mesmo salário contado duas vezes.</p>}
       {!incluirSal&&!temRecReceita&&<p style={{fontSize:12,color:D.gold,margin:"10px 0 0"}}>Nenhuma renda entra nesta previsão. Cadastre seu pagamento como recorrente de receita.</p>}
@@ -6282,7 +6289,7 @@ function AppInner(){
   // mesmo se vierem corrompidos do localStorage/nuvem. Evita crash de renderização.
   const data=(()=>{
     const raw={...EMPTY,...(allData[profileId]||{})};
-    const arrayFields=["transacoes","faturas","investimentos","metas","bancos","supers","bens","orcamentos","regrasImportacao","recorrencias","dividendos","proventosAgendados","watchlist","alertas","historico","catD","catR"];
+    const arrayFields=["transacoes","faturas","investimentos","metas","bancos","supers","bens","orcamentos","regrasImportacao","gastoFora","recorrencias","dividendos","proventosAgendados","watchlist","alertas","historico","catD","catR"];
     for(const f of arrayFields){ if(!Array.isArray(raw[f])) raw[f]=Array.isArray(EMPTY[f])?[...EMPTY[f]]:[]; }
     if(typeof raw.aporteMensal!=="number") raw.aporteMensal=0;
     return raw;

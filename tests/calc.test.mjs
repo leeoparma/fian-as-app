@@ -2897,3 +2897,13 @@ test("patrimônio projetado inclui bens nas três linhas, separado do rendimento
   perto2(c[12].bens,18000);perto2(c[60].rendeu,s[60].rendeu);perto2(c[60].investido,10000+c[60].rendeu+750*60);
   perto2(s[12].medio-s[0].medio,s[12].aportado+s[12].rendeu);
 });
+
+test("gasto médio: categoria desmarcada sai da conta mas continua na lista, com os meses em que apareceu",()=>{
+  const g=(data,valor,categoria)=>({data,valor,categoria,tipo:"despesa",descricao:categoria+data});
+  const txs=[g("2026-09-05",300,"Mercado"),g("2026-10-05",300,"Mercado"),g("2026-11-05",300,"Mercado"),g("2026-09-20",6000,"Bens")];
+  let r=gastoMedio(txs,[],HPV);assert.equal(r.mes,2300);assert.equal(r.porCategoria.length,2);
+  r=gastoMedio(txs,[],HPV,["Bens"]);
+  assert.equal(r.mes,300);perto2(r.dia,900/91);assert.deepEqual(r.porCategoria,[{categoria:"Mercado",mes:300}]);
+  assert.deepEqual(r.todas,[{categoria:"Bens",mes:2000,em:["2026-09"],fora:true},{categoria:"Mercado",mes:300,em:["2026-09","2026-10","2026-11"],fora:false}]);
+  assert.equal(gastoMedio(txs,[],HPV,["Bens","Mercado"]).mes,0);
+});
