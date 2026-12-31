@@ -8,7 +8,7 @@ import {
   totaisTransacoes, totalSuper, resumoSuper, resumoIncolink, resumoDividendos, converterEmSuper, desfazerSuper, saldoBanco as saldoBancoCalc, parcelaValor, parcelaData,
   calcSaldos as calcSaldosPure, calcDividas as calcDividasPure, totaisPorPessoa as totaisPorPessoaPure,
   salarioMensal, converteMoeda, taxaMensalSim, simularJuros,
-  semFotos, mesclarFotos, extraiFotosBase64, preverSaldo, gastoMedio, cicloDe, orcamentoNoCiclo, compararCenario, projetarPatrimonio, somarProjecoes, sobraMensal, FAIXA_TAXA,
+  semFotos, mesclarFotos, extraiFotosBase64, preverSaldo, gastoMedio, cicloDe, orcamentoNoCiclo, compararCenario, projetarPatrimonio, somarProjecoes, sobraMensal, FAIXA_TAXA, totalBens, bensEm, saldoSuper,
   soAtivos, soEncerrados, encerrarInvestimento, casaProvento, proventosDoAtivo, valorMercado, mesclarSnapshot, separarRecorrentes,
   validaInvestimento, corretagemDeCompra, valorAplicado, validaProvento, backfillVinculoProvento, mesDe, mesKeyDe,
   resumoProventos, yieldCarteira, sanitizaFontes, marcaFonteLegado, limpaDyDeFonteDuvidosa, addDias, montarAgendaPush, pendentesRecorrencia,
@@ -371,7 +371,7 @@ const mesKeyAtual=mesKeyDe(ANO_ATUAL,MES_ATUAL);
 // anterior (-1 = dez passado). Sem isto, em 1º/jan todo o ano anterior sumia da tela.
 const MESES_OPC=Array.from({length:24},(_,k)=>k-12);
 const rotuloMes=(i,curto)=>{const m=MESES[((i%12)+12)%12];return `${curto?m.slice(0,3):m} ${ANO_ATUAL+Math.floor(i/12)}`;};
-const EMPTY={transacoes:[],faturas:[],investimentos:[],metas:[],bancos:[],supers:[],orcamentos:[],ancoraCiclo:null,regrasImportacao:[],recorrencias:[],dividendos:[],proventosAgendados:[],watchlist:[],alertas:[],historico:[],aporteMensal:0,salario:null,catD:[...CAT_D_DEF],catR:[...CAT_R_DEF]};
+const EMPTY={transacoes:[],faturas:[],investimentos:[],metas:[],bancos:[],supers:[],bens:[],orcamentos:[],ancoraCiclo:null,regrasImportacao:[],recorrencias:[],dividendos:[],proventosAgendados:[],watchlist:[],alertas:[],historico:[],aporteMensal:0,salario:null,catD:[...CAT_D_DEF],catR:[...CAT_R_DEF]};
 const EMPTY_ALL={br:{...EMPTY},au:{...EMPTY}};
 const lsGet=k=>{try{const v=localStorage.getItem(k);return v?JSON.parse(v):null;}catch{return null;}};
 const lsSet=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v));}catch{}};
@@ -1634,7 +1634,7 @@ function PatrimonioCard({data,setData,allData,cambio,currency,profileId,projSal}
     if(JSON.stringify(novo)!==JSON.stringify(salvo||null)&&(salvo||novo.min||novo.poupanca))setData(d=>({...d,projecao:novo}));};
   const m=v=>fmtM(arred(v),currency).replace(/,00$/,""),perfil=pid=>({...EMPTY,...(pid===profileId?data:allData[pid]||{})});
   const calc=useMemo(()=>{
-    const pids=juntos?PROFILES.map(p=>p.id):[profileId],um=pid=>{const d=perfil(pid);return {pontos:projetarPatrimonio({...baseProj(d),...cfgProj(d)}),fator:pid===profileId?1:converteMoeda(1,pid,{br:"BRL",au:"AUD",us:"USD"}[profileId],cambio)};};
+    const pids=juntos?PROFILES.map(p=>p.id):[profileId],um=pid=>{const d=perfil(pid);return {pontos:projetarPatrimonio({...baseProj(d),...cfgProj(d),bens:d.bens||[]}),fator:pid===profileId?1:converteMoeda(1,pid,{br:"BRL",au:"AUD",us:"USD"}[profileId],cambio)};};
     if(juntos&&!cambio)return null;
     const lista=pids.map(um),pontos=somarProjecoes(lista);
     if(!juntos)return {pontos};
@@ -1643,7 +1643,7 @@ function PatrimonioCard({data,setData,allData,cambio,currency,profileId,projSal}
     return {pontos,sobra,plano,semGasto,semCfg:PROFILES.filter(p=>!perfil(p.id).projecao).map(p=>p.label)};
   },[data,allData,cambio,juntos,profileId,projSal]);
   const pontos=calc?.pontos,fim=pontos?.[anos*12],pronto=salvo||juntos,mesHoje=hojeLocal().slice(0,7),idx=k=>{const [a,b]=k.split("-").map(Number);return a*12+b;};
-  const hist=juntos?[]:(data.historico||[]).filter(h=>h.mes<mesHoje&&Number.isFinite(h.patrimonio)&&idx(h.mes)>=idx(mesHoje)-anos*12).map(h=>({mes:idx(h.mes)-idx(mesHoje),v:h.patrimonio-(Number.isFinite(h.super)?h.super:0)})).sort((a,b)=>a.mes-b.mes);
+  const hist=juntos?[]:(data.historico||[]).filter(h=>h.mes<mesHoje&&Number.isFinite(h.patrimonio)&&idx(h.mes)>=idx(mesHoje)-anos*12).map(h=>{const b=bensEm(data.bens,h.mes+"-31");return b==null?null:{mes:idx(h.mes)-idx(mesHoje),v:h.patrimonio-(Number.isFinite(h.super)?h.super:0)+b};}).filter(Boolean).sort((a,b)=>a.mes-b.mes);
   const campo=(k,l,ph)=><label style={{fontSize:12,color:D.text3,display:"block",minWidth:0}}>{l}<input type="number" inputMode="decimal" value={f[k]} placeholder={ph} onChange={e=>setF(x=>({...x,[k]:e.target.value}))} onBlur={salvar} style={{marginTop:4}}/></label>;
   const bt=(on,l,fn)=><button key={l} aria-pressed={on} onClick={fn} style={{padding:"6px 10px",borderRadius:16,fontSize:12,cursor:"pointer",border:`1px solid ${on?D.green:D.border2}`,background:on?D.green+"22":"transparent",color:on?D.green:D.text2,fontWeight:on?700:400}}>{l}</button>;
   const preso=totalSuper(data.supers);
@@ -1660,7 +1660,7 @@ function PatrimonioCard({data,setData,allData,cambio,currency,profileId,projSal}
       <PatrimonioChart key={anos+"|"+juntos} hist={hist} pontos={pontos.slice(0,anos*12+1)} moeda={m}/>
       <table style={{width:"100%",borderCollapse:"collapse",fontSize:12,marginTop:10}}><thead><tr>{["Em","Fraco","Médio","Bom"].map((h,i)=><th key={h} style={{textAlign:i?"right":"left",fontWeight:400,color:D.text3,fontSize:11,padding:"4px 0"}}>{h}</th>)}</tr></thead>
         <tbody>{[0,1,5,10].map(a=>{const p=pontos[a*12];return <tr key={a} style={{borderTop:`1px solid ${D.border}`}}><td style={{padding:"7px 0",color:D.text2,whiteSpace:"nowrap"}}>{a?`${a} ano${a>1?"s":""}`:"Hoje"}</td>{[p.fraco,p.medio,p.bom].map((v,k)=><td key={k} style={{textAlign:"right",padding:"7px 0 7px 4px",color:k===1?D.green:D.text,fontWeight:k===1?700:400}}>{m(v)}</td>)}</tr>;})}</tbody></table>
-      <p style={{fontSize:12,color:D.text2,margin:"10px 0 0",lineHeight:1.6}}>No médio, em {anos} ano{anos>1?"s":""}: <b>{m(fim.contas)}</b> nas contas e <b>{m(fim.investido)}</b> investidos. Do que cresce, <b>{m(fim.aportado)}</b> sai do seu bolso e <b>{m(fim.medio-pontos[0].medio-fim.aportado)}</b> vem de rendimento.</p>
+      <p style={{fontSize:12,color:D.text2,margin:"10px 0 0",lineHeight:1.6}}>No médio, em {anos} ano{anos>1?"s":""}: <b>{m(fim.contas)}</b> nas contas e <b>{m(fim.investido)}</b> investidos{fim.bens||pontos[0].bens?<>, mais <b>{m(fim.bens)}</b> em bens menos dívidas (hoje: {m(pontos[0].bens)})</>:""}. Do dinheiro que cresce, <b>{m(fim.aportado)}</b> sai do seu bolso e <b>{m(fim.rendeu)}</b> vem de rendimento.</p>
       {juntos&&calc.plano>0&&<p style={{fontSize:12,color:calc.sobra>=calc.plano?D.green:D.gold,margin:"8px 0 0",lineHeight:1.6}}>{calc.sobra>=calc.plano?"✓":"⚠️"} O plano pede <b>{m(calc.plano)}</b> por mês, e pela sua previsão {calc.sobra>=0?<>sobram <b>{m(calc.sobra)}</b></>:<>faltam <b>{m(-calc.sobra)}</b></>}.{calc.sobra<calc.plano?" Do jeito que está cadastrado, o plano não cabe.":""} Renda que não está em Recorrentes, como hora extra, não entra nesta conta.{calc.semGasto?" Falta descontar o gasto do dia a dia: ainda não há mês fechado para calcular a média.":""}</p>}
       {juntos&&calc.semCfg.length>0&&<p style={{fontSize:12,color:D.gold,margin:"8px 0 0"}}>{calc.semCfg.join(" e ")}: sem aporte preenchido, conta só o que já existe lá.</p>}
       <p style={{fontSize:11,color:D.text3,margin:"8px 0 0",lineHeight:1.5}}>Fraco usa o mês fraco e rende {FAIXA_TAXA} pontos a menos por ano; bom usa o mês bom e rende {FAIXA_TAXA} a mais. A poupança entra sem ganho acima da inflação{juntos?", e o câmbio fica no de hoje":""}.{!juntos&&preso>0?` Fora da conta: ${m(preso)} em super e redundancy.`:juntos?" Super e redundancy ficam de fora.":""}</p>
@@ -1825,6 +1825,46 @@ function SuperCard({s,data,setData,currency}){
 }
 
 // ── Bancos Tab ────────────────────────────────────────────────────────────────
+// ── Bens e dívidas ──
+const TIPOS_BEM={terra:["🌾 Terra ou imóvel",0],veiculo:["🚗 Carro ou moto",-10],barco:["⛵ Barco",-10],outro:["📦 Outro",0]}; // % ao ano sem inflação: hipótese inicial, editável
+const TIPOS_DIV={financiamento:["🏦 Financiamento"],emprestimo:["🤝 Empréstimo"],outra:["📄 Outra"]};
+function BensCard({data,setData,currency}){
+  const [f,setF]=useState(null);const poe=x=>setF(a=>({...a,...x}));
+  const lista=data.bens||[],t=totalBens(lista),hoje=hojeLocal(),n=v=>{const x=parseFloat(String(v??"").replace(",","."));return Number.isFinite(x)?x:null;};
+  const novo=lado=>setF({lado,tipo:lado==="bem"?"terra":"financiamento",nome:"",valor:"",varAno:"0",parcela:""});
+  const editar=x=>setF({id:x.id,lado:x.lado,tipo:x.tipo,nome:x.nome,valor:String(saldoSuper(x)),varAno:String(x.varAno??0),parcela:x.parcela?String(x.parcela):""});
+  const div=f?.lado==="divida",ok=f&&f.nome.trim()&&n(f.valor)!=null&&n(f.valor)>=0;
+  function salvar(){
+    const campos={lado:f.lado,tipo:f.tipo,nome:f.nome.trim(),...(div?{parcela:Math.max(0,n(f.parcela)||0)}:{varAno:Math.max(-90,Math.min(50,n(f.varAno)||0))})},valor=n(f.valor);
+    setData(d=>{const l=d.bens||[],x=l.find(y=>y.id===f.id);
+      if(!x)return {...d,bens:[...l,{id:uid(),...campos,atualizacoes:[{id:uid(),data:hoje,saldo:valor}]}]};
+      // valor novo vira mais uma linha do histórico; no mesmo dia, corrige a de hoje
+      const at=x.atualizacoes||[],deHoje=at.find(a=>a.data===hoje),nova=saldoSuper(x)===valor?at:deHoje?at.map(a=>a===deHoje?{...a,saldo:valor}:a):[...at,{id:uid(),data:hoje,saldo:valor}];
+      return {...d,bens:l.map(y=>y.id===x.id?{...y,...campos,atualizacoes:nova}:y)};});
+    setF(null);
+  }
+  const lb={fontSize:12,color:D.text3,display:"block",minWidth:0},bt={border:"none",background:"none",cursor:"pointer",fontSize:14,padding:6},tipos=div?TIPOS_DIV:TIPOS_BEM;
+  const form=f&&<div style={{display:"flex",flexDirection:"column",gap:8,background:D.bg3,border:`1px solid ${D.border2}`,borderRadius:8,padding:10,margin:"6px 0"}}>
+    <label style={lb}>Tipo<select value={f.tipo} onChange={e=>poe({tipo:e.target.value,...(!div&&!f.id?{varAno:String(TIPOS_BEM[e.target.value][1])}:{})})} style={{marginTop:4}}>{Object.entries(tipos).map(([k,[l]])=><option key={k} value={k}>{l}</option>)}</select></label>
+    <label style={lb}>Nome<input value={f.nome} onChange={e=>poe({nome:e.target.value})} placeholder={div?"ex: financiamento do carro":"ex: terra no Brasil"} style={{marginTop:4}}/></label>
+    <label style={lb}>{div?"Quanto falta pagar hoje":"Quanto vale hoje a sua parte"} ({currency})<input type="number" inputMode="decimal" value={f.valor} onChange={e=>poe({valor:e.target.value})} style={{marginTop:4}}/><span style={{fontSize:11}}>{div?"O valor para quitar, não a soma das parcelas. Cartão de crédito não entra aqui: já está em Bancos.":"Por quanto venderia hoje, não quanto pagou. Se tem sócios, só a sua parte."}</span></label>
+    {div?<label style={lb}>Parcela por mês (opcional)<input type="number" inputMode="decimal" value={f.parcela} onChange={e=>poe({parcela:e.target.value})} style={{marginTop:4}}/><span style={{fontSize:11}}>Só para a projeção, sem contar juros. Não lança nada.</span></label>
+      :<label style={lb}>Muda de valor por ano, sem a inflação (%)<input type="number" value={f.varAno} onChange={e=>poe({varAno:e.target.value})} style={{marginTop:4}}/><span style={{fontSize:11}}>Só para a projeção. Negativo = perde valor.</span></label>}
+    <div style={{display:"flex",gap:8,justifyContent:"flex-end"}}><Btn sm outline color={D.text3} onClick={()=>setF(null)}>Cancelar</Btn><Btn sm disabled={!ok} onClick={salvar}>Salvar</Btn></div>
+  </div>;
+  return <Card>
+    <div style={{display:"flex",justifyContent:"space-between",alignItems:"baseline",gap:8,flexWrap:"wrap"}}><p style={{margin:0,fontSize:14,fontWeight:700,color:D.text}}>🏡 Bens e dívidas</p>{lista.length>0&&<b style={{fontSize:14,color:t.liquido>=0?D.green:D.red}}>{fmtM(t.liquido,currency)}</b>}</div>
+    <p style={{fontSize:12,color:D.text3,margin:"4px 0 8px",lineHeight:1.5}}>Entram no patrimônio, mas não no saldo dos bancos.</p>
+    {lista.map(x=>{const at=[...(x.atualizacoes||[])].sort((a,b)=>a.data.localeCompare(b.data)).pop(),velho=at&&addDias(at.data,365)<hoje;return f?.id===x.id?<div key={x.id}>{form}</div>:<div key={x.id} style={{display:"flex",alignItems:"center",gap:4,padding:"8px 0",borderTop:`1px solid ${D.border}`}}>
+      <div style={{flex:1,minWidth:0}}><p style={{margin:0,fontSize:13,color:D.text,overflowWrap:"anywhere"}}>{((x.lado==="divida"?TIPOS_DIV:TIPOS_BEM)[x.tipo]?.[0]||"📦").split(" ")[0]} {x.nome}</p><p style={{margin:0,fontSize:11,color:velho?D.gold:D.text3}}>{x.lado==="divida"?"dívida":"bem"}, valor de {at?dBRcurta(at.data):"?"}{velho?". Confira se ainda é esse":""}</p></div>
+      <b style={{fontSize:13,color:x.lado==="divida"?D.red:D.text,flexShrink:0}}>{x.lado==="divida"?"−":""}{fmtM(saldoSuper(x),currency)}</b>
+      <button aria-label={"Editar "+x.nome} onClick={()=>editar(x)} style={bt}>✏️</button>
+      <button aria-label={"Apagar "+x.nome} onClick={()=>{if(window.confirm(`Apagar “${x.nome}” do patrimônio? Não dá para desfazer.`))setData(d=>({...d,bens:(d.bens||[]).filter(y=>y.id!==x.id)}));}} style={bt}>🗑</button>
+    </div>;})}
+    {f&&!f.id&&form}
+    {!f&&<div style={{display:"flex",gap:8,marginTop:8}}><Btn sm outline onClick={()=>novo("bem")}>+ Bem</Btn><Btn sm outline color={D.red} onClick={()=>novo("divida")}>+ Dívida</Btn></div>}
+  </Card>;
+}
 function BancosTab({data,setData,currency}){
   const [modal,setModal]=useState(false);const [form,setForm]=useState({});
   const [transf,setTransf]=useState({de:"",para:"",valor:""});const [extratoBanco,setExtratoBanco]=useState(null);
@@ -1861,6 +1901,7 @@ function BancosTab({data,setData,currency}){
       {data.bancos.map(b=><BancoCard key={b.id} b={b} data={data} setData={setData} currency={currency} extratoBanco={extratoBanco} setExtratoBanco={setExtratoBanco} onEdit={b=>{setModal(true);setForm({...b,editId:b.id});}}/>)}
     </div>
     {data.supers.map(s=><SuperCard key={s.id} s={s} data={data} setData={setData} currency={currency}/>)}
+    <BensCard data={data} setData={setData} currency={currency}/>
     {extratoBanco&&bExtr&&<Card>
       <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:10}}>
         <p style={{fontSize:14,fontWeight:700,color:D.text}}>📄 Extrato — {bExtr.nome}</p>
@@ -5745,7 +5786,7 @@ function AppInner(){
     const invs=Array.isArray(d.investimentos)?d.investimentos:[];
     const totB=bancos.reduce((a,b)=>{const t=txs.filter(x=>x.bancoId===b.id);return a+(b.saldoInicial||0)+t.filter(x=>x.tipo==="receita").reduce((s,x)=>s+x.valor,0)-t.filter(x=>x.tipo==="despesa").reduce((s,x)=>s+x.valor,0);},0);
     const totI=invs.reduce((a,b)=>a+valorMercado(b),0);
-    return totB+totI+totalSuper(d.supers);
+    return totB+totI+totalSuper(d.supers)+totalBens(d.bens).liquido;
   }
 
   // Converte um valor da moeda de origem para a moeda de destino usando o câmbio (base BRL)
@@ -6241,7 +6282,7 @@ function AppInner(){
   // mesmo se vierem corrompidos do localStorage/nuvem. Evita crash de renderização.
   const data=(()=>{
     const raw={...EMPTY,...(allData[profileId]||{})};
-    const arrayFields=["transacoes","faturas","investimentos","metas","bancos","supers","orcamentos","regrasImportacao","recorrencias","dividendos","proventosAgendados","watchlist","alertas","historico","catD","catR"];
+    const arrayFields=["transacoes","faturas","investimentos","metas","bancos","supers","bens","orcamentos","regrasImportacao","recorrencias","dividendos","proventosAgendados","watchlist","alertas","historico","catD","catR"];
     for(const f of arrayFields){ if(!Array.isArray(raw[f])) raw[f]=Array.isArray(EMPTY[f])?[...EMPTY[f]]:[]; }
     if(typeof raw.aporteMensal!=="number") raw.aporteMensal=0;
     return raw;
@@ -6255,7 +6296,9 @@ function AppInner(){
   const totBancos=data.bancos.reduce((a,b)=>a+saldoBanco(b),0);
   const totSuper=totalSuper(data.supers); // preso até a aposentadoria: patrimônio sim, saldo disponível não
   const rotPreso=[data.supers.some(s=>s.tipo!=="incolink")&&"Super",data.supers.some(s=>s.tipo==="incolink")&&"Redundancy"].filter(Boolean).join(" e ");
-  const patrimonioLiq=totBancos+totInv+totSuper;
+  // `patrimonioLiq` é só DINHEIRO e é o que vai para a foto mensal e o gráfico de evolução.
+  // Bens entram apenas no total do topo: cadastrar um terreno não é ganho do mês.
+  const patrimonioLiq=totBancos+totInv+totSuper,totBens=totalBens(data.bens),temBens=data.bens.length>0;
   const tiposI=TIPOS_INV.map(t=>({t,v:soAtivos(data.investimentos).filter(i=>i.tipo===t).reduce((a,b)=>a+valorMercado(b),0)})).filter(x=>x.v>0);
   const ultimos6=Array.from({length:6},(_,i)=>{const d=new Date(ANO_ATUAL,MES_ATUAL-5+i,1),m=d.getMonth(),a=d.getFullYear();const txs=data.transacoes.filter(t=>mesDe(t.data)===mesKeyDe(a,m)&&!CAT_INTERNAS.includes(t.categoria));const tt=totaisTransacoes(txs);return{label:MESES[m],r:tt.receitas,d:tt.despesas};});
   let acc=0;const lineData=ultimos6.map(d=>{acc+=d.r-d.d;return{label:d.label,v:acc};});
@@ -6319,8 +6362,9 @@ function AppInner(){
       {tab===0&&<div style={{display:"flex",flexDirection:"column",gap:"1rem"}}>
         <Card glow style={{border:`1px solid ${D.green}44`}}>
           <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8,flexWrap:"wrap"}}><p style={{fontSize:10,color:D.text3,textTransform:"uppercase",letterSpacing:"1px",marginBottom:6}}>Patrimônio Líquido Total</p><select value={mes} onChange={e=>setMes(+e.target.value)} style={{width:"auto",padding:"4px 8px",fontSize:11,background:"rgba(255,255,255,0.05)"}}>{MESES_OPC.map(i=><option key={i} value={i}>{rotuloMes(i,true)}</option>)}</select></div>
-          <p style={{textShadow:`0 0 26px ${D.green}55`,fontSize:"clamp(34px,7vw,44px)",fontWeight:800,color:D.green,textShadow:`0 0 20px ${D.green}66`}}>{fmtM(patrimonioLiq,currency)}</p>
-          <p style={{fontSize:11,color:D.text3,marginTop:4}}>Bancos + Investimentos{totSuper>0?` + ${rotPreso} · sem isso: ${fmtM(totBancos+totInv,currency)}`:""}</p>
+          <p style={{textShadow:`0 0 26px ${D.green}55`,fontSize:"clamp(34px,7vw,44px)",fontWeight:800,color:D.green,textShadow:`0 0 20px ${D.green}66`}}>{fmtM(patrimonioLiq+totBens.liquido,currency)}</p>
+          {temBens&&<p style={{fontSize:12,color:D.text2,margin:"4px 0 0",lineHeight:1.5}}>Dinheiro {fmtM(patrimonioLiq,currency)}{totBens.bens>0?` · bens ${fmtM(totBens.bens,currency)}`:""}{totBens.dividas>0?` · dívidas −${fmtM(totBens.dividas,currency)}`:""}</p>}
+          <p style={{fontSize:11,color:D.text3,marginTop:4}}>{temBens?"Dinheiro = ":""}Bancos + Investimentos{totSuper>0?` + ${rotPreso}. Sem ${rotPreso}: ${fmtM(totBancos+totInv,currency)}`:""}</p>
         </Card>
 
         {(()=>{const cons=patrimonioConsolidado();const simbolo={BRL:"R$",AUD:"A$",USD:"US$"}[moedaCons];return <Card style={{border:`1px solid ${D.blue}33`}}>
@@ -6374,6 +6418,7 @@ function AppInner(){
                 <div><p style={{margin:0,fontSize:10,color:D.text3,textTransform:"uppercase"}}>Variação período</p><p style={{margin:0,fontSize:18,fontWeight:700,color:variacao>=0?D.green:D.red}}>{variacao>=0?"▲":"▼"} {Math.abs(variacao).toFixed(1)}%</p></div>
               </div>
               <LineChart data={pts} currency={currency}/>
+              {temBens&&<p style={{fontSize:11,color:D.text3,margin:"6px 0 0"}}>Só dinheiro: bens e dívidas ficam fora, para o cadastro de um bem não parecer ganho.</p>}
             </div>;
           })()}
           {grafico==="pizza_d"&&<PieChart slices={catPieD} currency={currency} onSlice={p=>setCatDet(prev=>prev&&prev.cat===p.cat&&prev.tipo==="despesa"?null:{cat:p.cat,tipo:"despesa"})}/>}

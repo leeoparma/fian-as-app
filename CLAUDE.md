@@ -436,3 +436,11 @@ Caso real (10/08/2026): a trava anti-base64 foi commitada em `89b1499` e reporta
 - As contas NÃO esticam a sobra mensal por anos: ficam no saldo de hoje mais a poupança, sem ganho real. Super e redundancy ficam fora.
 - "3 países juntos" compara o plano com a sobra da previsão (`sobraMensal` ignora recorrentes de categoria interna, senão o aporte sairia duas vezes). Só faz sentido somado: a renda é ganha na Austrália e investida no Brasil.
 - Arrendamento da terra: a arrendatária está em recuperação judicial; tratar como renda que pode falhar (só no mês bom).
+
+## Bens e dívidas — 31/12/2026
+
+- `perfil.bens[]` = `{id,lado:"bem"|"divida",tipo,nome,atualizacoes:[{id,data,saldo}],varAno|parcela}`. Mesmo formato do super: valor de hoje = `saldoSuper`. Card na aba Bancos.
+- **`patrimonioLiq` continua sendo só DINHEIRO** (contas + investimentos + super) e é o que vai para `historico[].patrimonio`, relatório e gráfico de evolução. Bens entram só no total do topo do Dashboard, no consolidado e na projeção. Motivo: cadastrar um terreno não é ganho do mês. Nenhum campo novo na foto mensal.
+- Passado de bens sai das próprias `atualizacoes` (`bensEm`); sem valor na época → `null`, e o ponto some do gráfico da projeção.
+- `varAno` (veículo e barco −10, terra 0) é hipótese inicial editável, sem inflação. Dívida cai a `parcela` por mês SEM juros: otimista, a tela avisa.
+- Cartão de crédito não entra aqui: já é `bancos`.

@@ -28,7 +28,7 @@ tipoFii,metricasImovel,dyFii12m,tendenciaFii,filtraFii,FII_PADRAO,
 serieRendimentosFii,resumoRendimentosFii,serieRecortada,coberturaFfoFii,
 } from "../src/calc.mjs";
 import {conciliar} from "../src/extrato.mjs";
-import {cicloDe,orcamentoNoCiclo,compararCenario,projetarPatrimonio,somarProjecoes,sobraMensal} from "../src/calc.mjs";
+import {cicloDe,orcamentoNoCiclo,compararCenario,projetarPatrimonio,somarProjecoes,sobraMensal,totalBens,bensEm,bensNoFuturo} from "../src/calc.mjs";
 
 const aprox=(a,b,tol=0.01)=>assert.ok(Math.abs(a-b)<=tol,`esperado ~${b}, veio ${a}`);
 
@@ -2869,4 +2869,31 @@ test("sobra mensal: desconta o dia a dia e ignora aplicação recorrente",()=>{
   const e={bancos:[cc],hojeStr:HPV,recorrencias:[rec("sal","receita",4000,"Salário"),rec("alu","despesa",2500,"Moradia"),rec("apl","despesa",700,"Aplicação")]};
   assert.equal(sobraMensal(e,null),1500);
   assert.equal(sobraMensal(e,{dia:12}),1500-365);
+});
+
+// ── Bens e dívidas (31/12/2026) ─────────────────────────────────────────────
+const vl=(...p)=>p.map(([data,saldo],i)=>({id:"v"+i,data,saldo}));
+const terra={id:"t",lado:"bem",tipo:"terra",nome:"Terra",varAno:0,atualizacoes:vl(["2026-06-10",200000],["2026-12-31",210000])};
+const carro={id:"c",lado:"bem",tipo:"veiculo",nome:"Carro",varAno:-10,atualizacoes:vl(["2026-12-31",20000])};
+const emp={id:"e",lado:"divida",tipo:"emprestimo",nome:"Empréstimo",parcela:500,atualizacoes:vl(["2026-12-31",6000])};
+test("bens: vale o valor mais novo, e dívida diminui",()=>{
+  assert.deepEqual(totalBens([terra,carro,emp]),{bens:230000,dividas:6000,liquido:224000});
+  assert.deepEqual(totalBens(undefined),{bens:0,dividas:0,liquido:0});
+});
+test("bens no passado: usa o valor da época, e sem valor na época devolve null",()=>{
+  assert.equal(bensEm([terra],"2026-12-30"),200000);assert.equal(bensEm([terra],"2026-06-09"),null);
+  assert.equal(bensEm([terra,carro],"2026-08-31"),null,"o carro ainda não tinha valor");
+  assert.equal(bensEm([terra,emp],"2026-12-31"),204000);assert.equal(bensEm([],"2020-01-01"),0);
+});
+test("bens no futuro: veículo perde valor, terra mantém, dívida cai até zero e para",()=>{
+  assert.equal(bensNoFuturo([terra],120),210000);
+  perto2(bensNoFuturo([carro],12),18000);perto2(bensNoFuturo([carro],24),16200);
+  assert.equal(bensNoFuturo([emp],6),-3000);assert.equal(bensNoFuturo([emp],12)+0,0);assert.equal(bensNoFuturo([emp],60)+0,0);
+  assert.equal(bensNoFuturo([{...emp,parcela:null}],60),-6000,"sem parcela informada, a dívida fica");
+});
+test("patrimônio projetado inclui bens nas três linhas, separado do rendimento",()=>{
+  const o={contas:1000,investido:10000,min:500,max:1000,poupanca:100,taxa:3},s=projetarPatrimonio(o),c=projetarPatrimonio({...o,bens:[carro,emp]});
+  for(const k of ["fraco","medio","bom"])perto2(c[12][k]-s[12][k],18000,k);
+  perto2(c[12].bens,18000);perto2(c[60].rendeu,s[60].rendeu);perto2(c[60].investido,10000+c[60].rendeu+750*60);
+  perto2(s[12].medio-s[0].medio,s[12].aportado+s[12].rendeu);
 });
