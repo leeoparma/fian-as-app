@@ -2106,7 +2106,7 @@ function RevisarImport({allData,profileId,itens,setItens,info,banco,bancos,catD,
         {it.nivel==="outra"&&<p style={{margin:"4px 0 0 26px",fontSize:11,color:D.gold}}>⚠️ Igual a “{it.match.descricao}” em {bancos.find(b=>b.id===it.match.bancoId)?.nome||"outra conta"}. A conta escolhida acima está certa?</p>}
       </div>)}
     </div>
-    {saldoDepois!==null&&(()=>{const d=Math.round((info.saldo-saldoDepois)*100)/100,hoje=info.lanc.dif,pior=Math.abs(d)>Math.abs(hoje),cor=pior?D.red:d===0?D.green:D.gold,dia=info.lanc.ultima?`em ${dBRcurta(info.lanc.ultima)} `:"";
+    {saldoDepois!==null&&(()=>{const d=Math.round((info.saldo-saldoDepois)*100)/100,hoje=info.lanc.dif,pior=Math.abs(d)>Math.abs(hoje),cor=pior?D.red:d===0?D.green:D.gold,dia=info.lanc.diaSaldo?`em ${dBRcurta(info.lanc.diaSaldo)} `:"";
       return <div style={{padding:"8px 10px",borderRadius:8,background:cor+"14",border:`1px solid ${cor}55`}}>
         {aviso(cor,pior?`✋ Não importe. Sem eles, a diferença para o banco é de ${fmtM(Math.abs(hoje),currency)}; com eles, vai para ${fmtM(Math.abs(d),currency)}. Esse dinheiro já está no app, lançado de outro jeito.`:d===0?`✓ ${inc.length?"Importando estes, o":"O"} saldo ${dia}fica ${fmtM(saldoDepois,currency)}, igual ao banco.`:`${inc.length?"Importando estes, o":"O"} app ${dia}fica com ${fmtM(saldoDepois,currency)} e o banco tem ${fmtM(info.saldo,currency)}. Diferença de ${fmtM(Math.abs(d),currency)}.`)}
         {d!==0&&onConferir&&<button onClick={onConferir} style={{border:"none",background:"none",color:D.blue,cursor:"pointer",fontSize:12,textDecoration:"underline",padding:0,marginTop:4}}>Achar de onde vem a diferença</button>}
@@ -2656,7 +2656,7 @@ const mostraBanco=(v,currency)=>typeof v==="number"?fmtM(v,currency):/^\d{4}-\d{
 function AteOndeVeio({lanc,currency,style}){
   const pr=lanc.processando;
   return <div style={{fontSize:12,color:D.text3,lineHeight:1.5,...style}}>
-    <p style={{margin:0}}>{lanc.ultima?<>O banco mandou lançamentos até <b style={{color:D.text2}}>{dBRcurta(lanc.ultima)}</b></>:"O banco não mandou nenhum lançamento"}{lanc.atualizado?<> (recebido em {new Date(lanc.atualizado).toLocaleString("pt-BR",{day:"2-digit",month:"2-digit",hour:"2-digit",minute:"2-digit"})})</>:""}. O que é mais novo entra na próxima atualização, uma vez por dia.</p>
+    <p style={{margin:0}}>{lanc.ultima?<>O banco mandou lançamentos até <b style={{color:D.text2}}>{dBRcurta(lanc.ultima)}</b>{lanc.diaSaldo>lanc.ultima?<>, e o saldo já é de <b style={{color:D.text2}}>{dBRcurta(lanc.diaSaldo)}</b></>:""}</>:"O banco não mandou nenhum lançamento"}{lanc.atualizado?<> (recebido em {new Date(lanc.atualizado).toLocaleString("pt-BR",{day:"2-digit",month:"2-digit",hour:"2-digit",minute:"2-digit"})})</>:""}. O que é mais novo entra na próxima atualização, uma vez por dia.</p>
     {pr.length>0&&<details style={{marginTop:4,color:D.gold}}><summary style={{cursor:"pointer"}}>⏳ {pr.length===1?"1 lançamento ainda em processamento":`${pr.length} lançamentos ainda em processamento`} no banco</summary>{pr.map(l=><p key={l.id} style={{margin:"3px 0",color:D.text3}}>{dBRcurta(l.data)} · {l.desc||"Sem descrição"} · {l.tipo==="receita"?"+":"−"}{fmtM(l.valor,currency)}</p>)}</details>}
   </div>;
 }
@@ -2708,7 +2708,7 @@ function ConferirContaModal({r,perfil,editar,onClose}){
   return <Modal title={`🔎 Conferir ${conta.nome}`} onClose={onClose} wide>
     {feito&&<Feito feito={feito} fechar={()=>setFeito(null)}/>}
     <div style={{padding:"10px 12px",borderRadius:10,background:(c.dif===0?D.green:D.gold)+"14",border:`1px solid ${c.dif===0?D.green:D.gold}55`,fontSize:13,color:D.text2,lineHeight:1.6}}>
-      No fim de {dBRcurta(c.ultima)}: banco <b style={{color:D.text}}>{f(c.saldoBanco)}</b> · app <b style={{color:D.text}}>{f(c.saldoApp)}</b><br/>
+      No fim de {dBRcurta(c.diaSaldo)}: banco <b style={{color:D.text}}>{f(c.saldoBanco)}</b> · app <b style={{color:D.text}}>{f(c.saldoApp)}</b><br/>
       <b style={{color:c.dif===0?D.green:D.gold}}>{c.dif===0?"✓ Iguais, centavo por centavo.":`Diferença de ${f(Math.abs(c.dif))}: o app está com ${c.dif>0?"menos":"mais"}.`}</b>
     </div>
     <p style={p}>{c.iguais} {c.iguais===1?"lançamento igual":"lançamentos iguais"} desde {dBRcurta(c.inicio)}.{c.dif!==0?" A diferença vem daqui (a soma dos blocos dá exatamente ela):":""}</p>
@@ -2719,7 +2719,8 @@ function ConferirContaModal({r,perfil,editar,onClose}){
       {c.soApp.length>0&&bloco(`Só no app (${c.soApp.length})`,c.somas.soApp,"Não achei par no banco. Veja se foi digitado com outro valor ou duas vezes.",c.soApp.map((t,i)=>linha(i,<>{dBRcurta(t.data)} · {nome(t)}<br/><span style={{color:D.text3,fontSize:11}}>{t.categoria}</span></>,val(t))))}
       {c.somas.inicio!==0&&bloco(`Antes de ${dBRcurta(c.inicio)}`,c.somas.inicio,"Já vinha de antes: saldo inicial da conta ou lançamentos mais antigos que o banco não manda.",null)}
       {c.outraData.length>0&&<details style={{fontSize:12,color:D.text3}}><summary style={{cursor:"pointer"}}>{c.outraData.length===1?"1 com o mesmo valor em outra data":`${c.outraData.length} com o mesmo valor em outra data`} (não muda o saldo)</summary>{c.outraData.map((x,i)=>linha(i,<>{nome(x.app)}<br/><span style={{color:D.text3,fontSize:11}}>app {dBRcurta(x.app.data)} · banco {dBRcurta(x.banco.data)} · {nome(x.banco)}</span></>,val(x.app)))}</details>}
-      {c.depois.length>0&&<details style={{fontSize:12,color:D.text3}}><summary style={{cursor:"pointer"}}>{c.depois.length===1?"1 lançado":`${c.depois.length} lançados`} no app depois de {dBRcurta(c.ultima)} (o banco ainda não mandou; fora desta conta)</summary>{c.depois.map((t,i)=>linha(i,<>{dBRcurta(t.data)} · {nome(t)}</>,val(t)))}</details>}
+      {c.adiantados.length>0&&<details style={{fontSize:12,color:D.text3}}><summary style={{cursor:"pointer"}}>{c.adiantados.length===1?"1 que você lançou":`${c.adiantados.length} que você lançou`} entre {dBRcurta(c.ultima)} e {dBRcurta(c.diaSaldo)}: o saldo do banco já conta, a lista dele ainda não</summary>{c.adiantados.map((t,i)=>linha(i,<>{dBRcurta(t.data)} · {nome(t)}</>,val(t)))}</details>}
+      {c.depois.length>0&&<details style={{fontSize:12,color:D.text3}}><summary style={{cursor:"pointer"}}>{c.depois.length===1?"1 lançado":`${c.depois.length} lançados`} no app depois de {dBRcurta(c.diaSaldo)} (o banco ainda não mandou; fora desta conta)</summary>{c.depois.map((t,i)=>linha(i,<>{dBRcurta(t.data)} · {nome(t)}</>,val(t)))}</details>}
     </div>
     {c.dif!==0&&Math.abs(c.dif)<1&&<div><p style={{...p,marginBottom:6}}>Não vale procurar por centavos? Somo {sg(c.dif)} no saldo inicial da conta e ela fica igual ao banco. Nenhum lançamento muda.</p><Btn sm outline onClick={acertar}>Acertar só os centavos</Btn></div>}
   </Modal>;
@@ -2759,7 +2760,7 @@ function CompararBanco({perfil,setData,currency,userId,seriesBCB,banco}){
       </div>:<p style={{...p,color:D.gold}}>Nenhum ativo casou com segurança. Veja CDB por CDB abaixo.</p>}
       {correntes.length>0&&<div style={{marginTop:8,padding:"10px 12px",background:D.bg3,borderRadius:10}}>
         {correntes.map((c,i)=><div key={i} style={{display:"flex",justifyContent:"space-between",gap:8,fontSize:13,color:D.text2}}><span>Conta no banco{correntes.length>1?` · ${c.nome}`:""}</span><b style={{color:D.text}}>{f(c.saldo)}</b></div>)}
-        {conta&&<div style={{display:"flex",justifyContent:"space-between",gap:8,fontSize:13,color:D.text2,marginTop:4}}><span>{conta.nome} no app{lanc?.ultima?`, em ${dBRcurta(lanc.ultima)}`:""}</span><b style={{color:D.text}}>{f(noApp)}</b></div>}
+        {conta&&<div style={{display:"flex",justifyContent:"space-between",gap:8,fontSize:13,color:D.text2,marginTop:4}}><span>{conta.nome} no app{lanc?.diaSaldo?`, em ${dBRcurta(lanc.diaSaldo)}`:""}</span><b style={{color:D.text}}>{f(noApp)}</b></div>}
         {difConta!==null&&<p style={{...p,color:Math.abs(difConta)<0.005?D.green:D.gold}}>{Math.abs(difConta)<0.005?"✓ Saldo igual.":`O banco tem ${f(Math.abs(difConta))} a ${difConta>0?"mais":"menos"}. `}</p>}
         {lanc&&<AteOndeVeio lanc={lanc} currency={currency} style={{marginTop:6}}/>}
         {difConta!==null&&difConta!==0&&<div style={{marginTop:8}}><Btn sm outline onClick={()=>banco.conferir()}>🔎 Achar a diferença</Btn></div>}

@@ -171,6 +171,14 @@ const contaCorrente=bancos=>{const cs=bancos.flatMap(b=>b.ok?b.contas:[]).filter
 const cts=v=>Math.round(v*100),sinal=t=>(t.tipo==="receita"?1:-1)*cts(t.valor),somaS=l=>l.reduce((a,t)=>a+sinal(t),0);
 const ultimaDe=l=>l.reduce((m,x)=>x.data>m?x.data:m,"")||null,doApp=(perfil,conta)=>(perfil.transacoes||[]).filter(t=>t.bancoId===conta.id&&data(t.data));
 const menosDias=(d,n)=>new Date(Date.UTC(+d.slice(0,4),d.slice(5,7)-1,+d.slice(8,10)-n)).toISOString().slice(0,10);
+// O SALDO do banco pode ser mais novo que a LISTA dele (01/01/2027: lista até 28/12, saldo recebido em 31/12).
+// Procura o dia, entre o último da lista e o do recebimento, em que o app fecha no CENTAVO com esse saldo.
+// Nenhum fecha → fica o último dia da lista, como antes: nunca escolhe o "mais perto".
+function diaDoSaldo(saldo,totalApp,soltos,ultima,atualizado){
+  const t=Date.parse(atualizado||""),max=Number.isNaN(t)?ultima:new Date(t-3*36e5).toISOString().slice(0,10);
+  const em=d=>totalApp-somaS(soltos.filter(x=>x.data>d));
+  return[ultima,...[...new Set(soltos.map(x=>x.data))].filter(d=>d>ultima&&d<=max).sort()].find(d=>em(d)===saldo)||ultima;
+}
 // Lançamentos do app que UM match de conciliar() consome: envio + taxa valem uma linha do banco.
 function txsDoPar(m,livres){
   const t=livres.get(m.id);if(!t)return[];
@@ -190,15 +198,16 @@ export function lancamentosDoBanco(bancos,conta,perfil,hoje=null){
   const itens=itensDoBanco(prontos).filter(i=>i.data>=ini&&!fora.has(i.fitid)).sort((a,b)=>a.data<b.data?1:a.data>b.data?-1:0);
   const r=conciliar(itens,perfil.transacoes||[],conta.id),tem=i=>i.nivel==="certa"||i.nivel==="provavel",novos=r.filter(i=>!tem(i));
   const livres=new Map(txs.map(t=>[t.id,t]));for(const i of r)if(tem(i))txsDoPar(i.match,livres).forEach(t=>livres.delete(t.id));
-  const depois=ultima?somaS([...livres.values()].filter(t=>t.data>ultima)):0;
+  const atualizado=bancos.find(b=>b.contas.includes(c))?.atualizado||null,diaSaldo=ultima&&diaDoSaldo(cts(c.saldo),cts(saldoBanco(conta,txs)),[...livres.values()],ultima,atualizado);
+  const depois=ultima?somaS([...livres.values()].filter(t=>t.data>diaSaldo)):0;
   const saldoApp=(cts(saldoBanco(conta,txs))-depois)/100,dif=cts(c.saldo)-cts(saldoApp);
   return{itens,novos,saldoBanco:c.saldo,saldoApp,depois:depois/100,dif:dif/100,avisar:novos.length>0&&Math.abs(dif-somaS(novos))<Math.abs(dif),
     // para a tela explicar "está faltando o dia X": até onde o banco mandou e o que ele ainda processa
-    ultima,atualizado:bancos.find(b=>b.contas.includes(c))?.atualizado||null,
+    ultima,diaSaldo,atualizado,
     processando:todos.filter(l=>l.pendente&&(!hoje||l.data<=hoje)).sort((a,b)=>a.data<b.data?1:-1)};
 }
 // De onde vem a diferença de saldo? Cada lançamento cai em UM grupo, e os grupos somam exatamente `dif`:
-//   dif = centavos + soBanco - soApp + inicio      (tudo no dia `ultima`; `depois` fica à parte)
+//   dif = centavos + soBanco - soApp + inicio      (tudo no dia `diaSaldo`; `depois` fica à parte)
 export function conferirConta(bancos,conta,perfil){
   const c=contaCorrente(bancos);if(!conta||!c)return null;
   const txs=doApp(perfil,conta),prontos=c.lancamentos.filter(l=>!l.pendente),ultima=ultimaDe(prontos);if(!txs.length||!ultima)return null;
@@ -213,9 +222,9 @@ export function conferirConta(bancos,conta,perfil){
   // valor digitado com centavos diferentes, depois mesmo valor em outra data
   passo((b,t)=>dias(b.data,t.data)<=3&&dv(b,t)<=100&&dv(b,t)<=cts(b.valor)*0.1,(b,t)=>dv(b,t)*10+dias(b.data,t.data),(b,t)=>par(b,[t]));
   passo((b,t)=>dv(b,t)===0&&dias(b.data,t.data)<=31,(b,t)=>dias(b.data,t.data),(b,t)=>{livres.delete(t.id);outraData.push({banco:b,app:t});});
-  const L=[...livres.values()].sort((a,b)=>a.data<b.data?1:-1),antes=L.filter(t=>t.data<ini),depois=L.filter(t=>t.data>ultima),soApp=L.filter(t=>t.data>=ini&&t.data<=ultima);
+  const L=[...livres.values()].sort((a,b)=>a.data<b.data?1:-1),antes=L.filter(t=>t.data<ini),diaSaldo=diaDoSaldo(cts(c.saldo),cts(saldoBanco(conta,txs)),L,ultima,bancos.find(b=>b.contas.includes(c))?.atualizado),depois=L.filter(t=>t.data>diaSaldo),adiantados=L.filter(t=>t.data>ultima&&t.data<=diaSaldo),soApp=L.filter(t=>t.data>=ini&&t.data<=ultima);
   const soBanco=resto.sort((a,b)=>a.data<b.data?1:-1),saldoApp=cts(saldoBanco(conta,txs))-somaS(depois),dif=cts(c.saldo)-saldoApp;
   const delta=centavos.reduce((a,x)=>a+cts(x.delta),0);
-  return{inicio:ini,ultima,saldoBanco:c.saldo,saldoApp:saldoApp/100,dif:dif/100,iguais,centavos,outraData,soBanco,soApp,depois,antes:antes.length,
+  return{inicio:ini,ultima,diaSaldo,adiantados,saldoBanco:c.saldo,saldoApp:saldoApp/100,dif:dif/100,iguais,centavos,outraData,soBanco,soApp,depois,antes:antes.length,
     somas:{centavos:delta/100,soBanco:somaS(soBanco)/100,soApp:-somaS(soApp)/100,inicio:(dif-delta-somaS(soBanco)+somaS(soApp))/100}};
 }

@@ -322,3 +322,17 @@ test("conferirConta: diferença grande de valor ou de data não é tratada como 
   assert.deepEqual(f(L("1","2026-05-01",100),tApp("a","2026-06-01",100)),[0,1,0]);
   assert.deepEqual(f(L("1","2026-05-01",100),tApp("a","2026-06-02",100)),[0,0,1]);
 });
+
+test("saldo do banco mais novo que a lista: acha o dia em que fecha no centavo (caso real 01/01/2027)", ()=>{
+  const l=[L("1","2026-12-01",500),L("2","2026-12-28",285.93)],b=(s,at="2026-12-31T06:52:00Z")=>[bancoOk([],{atualizado:at,contas:[contaPl(s,l,{desde:"2026-01-01"})]})];
+  const p=k=>({transacoes:[tApp("a","2026-12-01",500),tApp("b","2026-12-28",285.93),tApp("c","2026-12-29",100),tApp("d","2026-12-30",54),tApp("e","2026-12-31",10),...(k||[])]});
+  const r=lancamentosDoBanco(b(60.07),c6,p(),"2027-01-01"),c=conferirConta(b(60.07),c6,p());
+  assert.deepEqual([r.ultima,r.diaSaldo,r.saldoApp,r.dif,r.depois,r.avisar],["2026-12-28","2026-12-30",60.07,0,-10,false]);
+  assert.deepEqual([c.diaSaldo,c.dif,c.adiantados.map(t=>t.id).sort(),c.depois.map(t=>t.id),c.soApp.length,c.somas.inicio],["2026-12-30",0,["c","d"],["e"],0,0]);
+  // não fecha em nenhum dia → não escolhe o mais perto
+  const q=lancamentosDoBanco(b(60.08),c6,p(),"2027-01-01");assert.deepEqual([q.diaSaldo,q.dif],["2026-12-28",-153.99]);
+  // não passa do dia em que o banco mandou (03:00Z ainda é véspera no Brasil)
+  assert.equal(lancamentosDoBanco(b(60.07,"2026-12-30T02:00:00Z"),c6,p(),"2027-01-01").diaSaldo,"2026-12-28");
+  // já fecha no último dia da lista → fica nele
+  assert.equal(lancamentosDoBanco(b(214.07),c6,p(),"2027-01-01").diaSaldo,"2026-12-28");
+});
