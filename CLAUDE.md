@@ -463,6 +463,14 @@ Caso real (10/08/2026): a trava anti-base64 foi commitada em `89b1499` e reporta
 - Texto em `src/ajuda.mjs` (`TEMAS`), tela em `AjudaModal`. `[[nome]]` = rótulo da tela; `tests/ajuda.test.mjs` falha se ele sumir do App.jsx. O teste garante que o NOME existe, não que o passo continua certo: **mudou um fluxo, releia o tema dele.**
 - `aba` é o índice em `TABS`: mudar a ordem das abas exige corrigir aqui.
 
+## "O que mudou" — tutorial dentro do app — 01/01/2027
+
+- **Toda entrega que muda algo que o Leo faz ou vê ganha um item em `src/novidades.mjs`, na MESMA branch.** Correção pequena não entra: aviso demais ninguém lê. No máximo 3 aparecem por vez; mais nova primeiro; nunca reutilizar id.
+- `NovidadesCard` (topo, uma vez) e `Tour` (destaca o elemento com `data-tour="…"`). Rever pelo ❓. Só mostra: nunca toca em botão nem muda dado. O que já foi visto fica em `br.novidadesVistas` (vale no celular e no computador; ver na versão de teste também conta).
+- `seFalta` é obrigatório: se o elemento não está na tela, o balão diz por quê. `precisa:"banco"` esconde de quem não tem banco conectado.
+- `tests/novidades.test.mjs` falha se o `data-tour` ou o nome citado sumir. Ele NÃO garante que o passo faz sentido: seguir o tutorial no navegador (390 e 1200 px) antes de entregar.
+- Arquivo de teste novo precisa entrar na lista do script `test` do package.json; sem isso ele não roda e ninguém percebe.
+
 ## Conferir com o banco (Pluggy Passport) — 31/12/2026
 
 - **No banco é só leitura; no app, só o que o usuário toca (com Desfazer); só perfil BR.** Nada entra sozinho: se a Pluggy responder pela metade, um lançamento automático apagaria ou duplicaria CDB. `api/bancos.mjs` (função do Vercel, sobe com o push; NÃO é o Worker) → `CompararBanco` na aba Investimentos > Renda Fixa. O débito na conta é opção, desligada por padrão.

@@ -22,6 +22,7 @@ grahamDefensivo, numeroGraham, precoTetoBazin, checklistBuyAndHold, CHECKLIST_PA
 filtraFii, FII_PADRAO, serieRendimentosFii, resumoRendimentosFii, serieRecortada, coberturaFfoFii,
 } from "./calc.mjs";
 import {buscarAjuda} from "./ajuda.mjs";
+import {NOVIDADES,novidadesPara,marcarVistas} from "./novidades.mjs";
 import {SUPA_URL,SUPA_KEY} from "./supaPublico.mjs";
 import {analisarBanco,recorte,codigoConexao,ligarConexao,lancamentosDoBanco,conferirConta,fecharSaldo,naDataDoBanco,dadosDoBanco,nomeDoBanco,montarAjustes,aplicarAjustes} from "./banco.mjs";
 import {decodificar,parseOFX,parseCSV,parsePDF,montarLinhas,criarApelidos,casarRecorrencias,acharRegra,regraCasa,salvarRegra,categorizarItens,textoDeRegra,sugerirBanco,conciliar,acharIgual,aplicarImportacao,acharOutraPonta,lerValor} from "./extrato.mjs";
@@ -519,14 +520,62 @@ function Modal({title,onClose,children,wide}){
   </div>;
 }
 // Guia do app: o texto mora em src/ajuda.mjs. Abre com os assuntos da aba atual.
-function AjudaModal({tab,onIr,onClose}){
+const rico=s=>s.split(/\[\[(.+?)\]\]/).map((x,i)=>i%2?<b key={i} style={{color:D.text}}>{x}</b>:x);
+const LinhaNovidade=({n,aoMostrar})=><div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:10,padding:"8px 0",borderTop:`1px solid ${D.border}`}}>
+  <span style={{fontSize:13,color:D.text3,lineHeight:1.5,minWidth:0}}><b style={{color:D.text}}>{n.titulo}.</b> {n.resumo}</span>
+  {n.passos.length>0&&<span style={{flexShrink:0}}><Btn sm onClick={()=>aoMostrar(n)}>Me mostra</Btn></span>}
+</div>;
+function NovidadesCard({lista,aoMostrar,aoFechar}){
+  return <Card style={{border:`1px solid ${D.green}55`,marginBottom:"1rem"}}>
+    <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8,marginBottom:6}}><p style={{margin:0,fontSize:14,fontWeight:700,color:D.text}}>✨ O que mudou</p><Btn sm outline color={D.text3} onClick={aoFechar}>Entendi</Btn></div>
+    {lista.map(n=><LinhaNovidade key={n.id} n={n} aoMostrar={aoMostrar}/>)}
+  </Card>;
+}
+// Passo a passo em cima do app de verdade: leva até o lugar e destaca o elemento. Não toca em nada pelo usuário.
+function Tour({nov,onde,onIr,onFim}){
+  const [n,setN]=useState(0),[alvo,setAlvo]=useState(null),[tarde,setTarde]=useState(false),caixa=useRef(null);
+  const p=nov.passos[n],ultimo=n===nov.passos.length-1;
+  const acha=a=>{const el=document.querySelector(`[data-tour="${a}"]`);return el&&el.getClientRects().length?el:null;};
+  useEffect(()=>{
+    onIr(p);setAlvo(null);setTarde(false);
+    const t0=Date.now();let visto=null,apareceu=false;
+    const olhar=()=>{
+      if(p.auto&&!ultimo&&acha(nov.passos[n+1].alvo)){setN(n+1);return;}
+      const el=acha(p.alvo);
+      if(!el&&p.some&&apareceu&&!ultimo&&acha(nov.passos[n+1].alvo)){setN(n+1);return;}
+      if(!el){visto=null;setAlvo(null);if(Date.now()-t0>3500)setTarde(true);return;}
+      if(el!==visto){visto=el;apareceu=true;setTarde(false);const q=el.getBoundingClientRect();if(q.height>innerHeight*0.5)window.scrollTo({top:scrollY+q.top-170,behavior:"smooth"});else el.scrollIntoView({block:"center",behavior:"smooth"});}
+      const q=el.getBoundingClientRect(),v={x:Math.round(q.left),y:Math.round(q.top),w:Math.round(q.width),h:Math.round(q.height)};
+      setAlvo(a=>a&&a.x===v.x&&a.y===v.y&&a.w===v.w&&a.h===v.h?a:v);
+    };
+    const iv=setInterval(olhar,200);window.addEventListener("scroll",olhar,true);window.addEventListener("resize",olhar);
+    return()=>{clearInterval(iv);window.removeEventListener("scroll",olhar,true);window.removeEventListener("resize",olhar);};
+  },[n,nov.id]);
+  useEffect(()=>{const esc=e=>{if(e.key==="Escape")onFim();};window.addEventListener("keydown",esc);return()=>window.removeEventListener("keydown",esc);},[]);
+  const fora=(p.pais&&p.pais!==onde.pais)||(p.aba!==null&&p.aba!==onde.aba);
+  // o balão sai de cima do que está destacado
+  const alto=(caixa.current?.offsetHeight||170)+24,emCima=!!alvo&&alvo.h<innerHeight*0.5&&alvo.y+alvo.h>innerHeight-alto&&alvo.y>alto;
+  return <>
+    {alvo&&<div aria-hidden="true" style={{position:"fixed",left:alvo.x-6,top:alvo.y-6,width:alvo.w+12,height:alvo.h+12,borderRadius:12,border:`3px solid ${D.gold}`,boxShadow:"0 0 0 9999px rgba(0,0,0,0.55)",pointerEvents:"none",zIndex:150}}/>}
+    <div ref={caixa} role="dialog" aria-label={nov.titulo} style={{position:"fixed",left:"50%",transform:"translateX(-50%)",[emCima?"top":"bottom"]:12,width:"min(94vw,420px)",background:D.card2,border:`1px solid ${D.gold}88`,borderRadius:14,padding:"12px 14px",boxShadow:"0 10px 40px rgba(0,0,0,0.6)",zIndex:160}}>
+      <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8}}><span style={{fontSize:12,fontWeight:700,color:D.gold}}>{nov.titulo}{nov.passos.length>1?` · ${n+1} de ${nov.passos.length}`:""}</span><button onClick={onFim} aria-label="Fechar o passo a passo" style={{border:"none",background:"none",cursor:"pointer",fontSize:18,color:D.text3,padding:"0 4px"}}>✕</button></div>
+      <p aria-live="polite" style={{fontSize:14,color:D.text2,lineHeight:1.5,margin:"6px 0 10px"}}>{alvo?rico(p.texto):fora&&tarde?"Você saiu do lugar deste passo. Toque em “Me leva lá” para continuar.":tarde?rico(p.seFalta):"Abrindo o lugar certo…"}</p>
+      <div style={{display:"flex",gap:8,justifyContent:"flex-end",flexWrap:"wrap"}}>
+        {tarde&&!alvo&&p.aba!==null&&<Btn sm outline onClick={()=>onIr(p)}>Me leva lá</Btn>}
+        {n>0&&!nov.passos[n-1].auto&&<Btn sm outline color={D.text3} onClick={()=>setN(n-1)}>Voltar</Btn>}
+        <Btn sm onClick={()=>ultimo?onFim():setN(n+1)}>{ultimo?"Pronto":"Próximo"}</Btn>
+      </div>
+    </div>
+  </>;
+}
+function AjudaModal({tab,onIr,onClose,novidades,aoMostrar}){
   const [busca,setBusca]=useState(""),[aberto,setAberto]=useState(null);
-  const rico=s=>s.split(/\[\[(.+?)\]\]/).map((x,i)=>i%2?<b key={i} style={{color:D.text}}>{x}</b>:x);
   const achados=buscarAjuda(busca),q=busca.trim(),daqui=achados.filter(t=>t.aba===tab),resto=achados.filter(t=>t.aba!==tab);
   const grupos=q?[[`${achados.length} assunto${achados.length!==1?"s":""}`,achados]]:[[`Nesta aba: ${TABS[tab]}`,daqui],[daqui.length?"Todos os outros":"Todos os assuntos",resto]];
   return <Modal title="❓ Como usar o app" onClose={onClose} wide>
     <input value={busca} onChange={e=>setBusca(e.target.value)} placeholder="Buscar: cartão, extrato, saldo…" aria-label="Buscar na ajuda"/>
     {q&&!achados.length&&<p style={{fontSize:13,color:D.text3,margin:0}}>Nada com essas palavras. Tente uma só, como “fatura”.</p>}
+    {!q&&novidades.length>0&&<details style={{background:D.bg3,border:`1px solid ${D.border}`,borderRadius:10,padding:"10px 12px"}}><summary style={{cursor:"pointer",fontSize:14,fontWeight:600,color:D.text}}>✨ O que mudou</summary><div style={{marginTop:8}}>{novidades.map(n=><LinhaNovidade key={n.id} n={n} aoMostrar={aoMostrar}/>)}</div></details>}
     {grupos.filter(g=>g[1].length).map(([nome,ts])=><div key={nome}>
       <p style={{fontSize:12,fontWeight:700,color:D.text3,margin:"0 0 6px"}}>{nome}</p>
       {ts.map(t=>{const ab=aberto===t.id;return <div key={t.id} style={{background:D.bg3,border:`1px solid ${ab?D.green+"66":D.border}`,borderRadius:10,marginBottom:6}}>
@@ -2778,12 +2827,12 @@ function ConectarBanco({banco,livres,jaTem,aoLigar,fechar}){
       <li>Em “Conexões na API”, ligue esse banco e copie o <b>Item ID</b> dele.</li>
       <li>Cole aqui e diga de qual conta do app ele é.</li>
     </ol>
-    <label style={{fontSize:12,color:D.text2,display:"block",marginTop:8}}>Item ID<input value={txt} onChange={e=>{setTxt(e.target.value);setErro("");}} placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx" autoComplete="off" spellCheck={false} style={{marginTop:4,width:"100%"}}/></label>
+    <label data-tour="item-id" style={{fontSize:12,color:D.text2,display:"block",marginTop:8}}>Item ID<input value={txt} onChange={e=>{setTxt(e.target.value);setErro("");}} placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx" autoComplete="off" spellCheck={false} style={{marginTop:4,width:"100%"}}/></label>
     {txt.trim()&&!codigo&&<p style={{...pBanco,color:D.gold}}>Isso não parece um Item ID. Ele tem 36 letras e números, separados por traços.</p>}
-    <label style={{fontSize:12,color:D.text2,display:"block",marginTop:8}}>Conta no app<select value={conta} onChange={e=>setConta(e.target.value)} style={{marginTop:4}}><option value="">— escolha —</option>{livres.map(b=><option key={b.id} value={b.id}>{b.nome}</option>)}</select></label>
+    <div data-tour="conta-do-banco"><label style={{fontSize:12,color:D.text2,display:"block",marginTop:8}}>Conta no app<select value={conta} onChange={e=>setConta(e.target.value)} style={{marginTop:4}}><option value="">— escolha —</option>{livres.map(b=><option key={b.id} value={b.id}>{b.nome}</option>)}</select></label>
     {!livres.length&&<p style={{...pBanco,color:D.gold}}>Crie primeiro a conta desse banco na aba Bancos.</p>}
     {erro&&<p style={{...pBanco,color:D.gold}}>{erro}</p>}
-    <div style={{marginTop:8,display:"flex",gap:8,flexWrap:"wrap"}}><Btn sm disabled={!codigo||!conta||indo} onClick={ligar}>{indo?"Testando…":"Conectar"}</Btn><Btn sm outline color={D.text3} onClick={fechar}>Cancelar</Btn></div>
+    <div style={{marginTop:8,display:"flex",gap:8,flexWrap:"wrap"}}><Btn sm disabled={!codigo||!conta||indo} onClick={ligar}>{indo?"Testando…":"Conectar"}</Btn><Btn sm outline color={D.text3} onClick={fechar}>Cancelar</Btn></div></div>
   </div>;
 }
 // Um quadro por banco conectado: CDBs, conta corrente e o que mais veio.
@@ -2831,7 +2880,7 @@ function CompararBanco({perfil,setData,currency,userId,seriesBCB,banco}){
   const usarSaldo=(c,lanc)=>{const antes=c.conta;setData(d=>fecharSaldo([c.banco],d,antes.id,lanc.inicio));setFeito({texto:`${antes.nome} ficou com ${f(lanc.saldoBanco)}, igual ao banco.`,volta:()=>setData(d=>({...d,bancos:d.bancos.map(b=>b.id===antes.id?antes:b)}))});};
   const linha=(k,a,b)=><div key={k} style={{display:"flex",justifyContent:"space-between",gap:8,padding:"6px 0",borderTop:`1px solid ${D.border}`,fontSize:12}}><span style={{color:D.text2,minWidth:0,overflowWrap:"anywhere"}}>{a}</span><span style={{whiteSpace:"nowrap",textAlign:"right"}}>{b}</span></div>;
   const temDia=[...cmps.values()].some(c=>c.dia);
-  return <Card style={{marginBottom:12}}>
+  return <div data-tour="quadro-banco"><Card style={{marginBottom:12}}>
     <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8}}>
       <p style={{margin:0,fontSize:14,fontWeight:700,color:D.text}}>🏦 Conferir com o banco</p>
       <Btn sm onClick={()=>buscar()} disabled={ocupado}>{ocupado?"Buscando…":r?"Buscar de novo":"Buscar"}</Btn>
@@ -2845,6 +2894,8 @@ function CompararBanco({perfil,setData,currency,userId,seriesBCB,banco}){
         <div style={{marginTop:6}}><Btn sm outline onClick={()=>{navigator.clipboard?.writeText(userId).then(()=>setCopiou(true)).catch(()=>{});}}>{copiou?"Copiado":"Copiar código"}</Btn></div></>}
     </div>:r?.erro&&<p style={{...p,color:D.gold}}>{MSG_BANCO[r.erro]||"Resposta inesperada. Tente de novo mais tarde."}</p>}
     {a&&<>
+      {!conectar&&cxs.length<5&&<div data-tour="conectar-banco" style={{marginTop:10}}><Btn outline onClick={()=>setConectar(true)} style={{width:"100%"}}>🔗 Conectar outro banco</Btn></div>}
+      {conectar&&<ConectarBanco banco={banco} livres={livres} jaTem={cxs.map(c=>c.id)} fechar={()=>setConectar(false)} aoLigar={(id,c)=>{aoLigar(id,c);setConectar(false);}}/>}
       {cxs.map(c=><ConexaoBanco key={c.id} cx={c} cmp={cmps.get(c.id)} varias={varias} perfil={perfil} currency={currency} banco={banco} livres={livres} aoLigar={aoLigar} aoUsarSaldo={usarSaldo} aoDesligar={c=>mudarLigacao(l=>l.filter(x=>x.id!==c.id),`${c.conta?.nome||"Banco"} desconectado do app. Nada foi apagado.`)}/>)}
       {plano.length>0?<div style={{marginTop:10}}>
         <p style={{fontSize:13,fontWeight:700,color:D.gold,margin:"0 0 4px"}}>Para ficar igual ao banco:</p>
@@ -2852,8 +2903,7 @@ function CompararBanco({perfil,setData,currency,userId,seriesBCB,banco}){
       </div>:!a.comErro.length&&a.cmp.pares.length>0&&a.cmp.soBanco.length===a.escondidos.length&&<p style={{...p,color:D.green,fontSize:13}}>✓ Nada para ajustar.</p>}
       {a.escondidos.length>0&&<p style={p}>{a.escondidos.length===1?"1 CDB ainda aparece no banco, mas você já tirou do app":`${a.escondidos.length} CDBs ainda aparecem no banco, mas você já tirou do app`} (o banco demora uns dias). <button onClick={()=>setData(d=>({...d,bancoFora:[]}))} style={linkBanco}>Mostrar de novo</button></p>}
       {a.cmp.soBanco.filter(b=>!dadosDoBanco(b)).map((b,i)=><p key={i} style={{...p,color:D.gold}}>{b.nome} ({f(b.bruto??b.liquido)}): o banco não mandou taxa, valor ou data. Cadastre à mão.</p>)}
-      <p style={{...p,marginTop:10,display:"flex",gap:14,flexWrap:"wrap"}}><button onClick={()=>setDetalhe(v=>!v)} style={linkBanco}>{detalhe?"Esconder CDB por CDB":"Ver CDB por CDB"}</button>{!conectar&&cxs.length<5&&<button onClick={()=>setConectar(true)} style={linkBanco}>Conectar outro banco</button>}</p>
-      {conectar&&<ConectarBanco banco={banco} livres={livres} jaTem={cxs.map(c=>c.id)} fechar={()=>setConectar(false)} aoLigar={(id,c)=>{aoLigar(id,c);setConectar(false);}}/>}
+      <p style={{...p,marginTop:10,display:"flex",gap:14,flexWrap:"wrap"}}><button onClick={()=>setDetalhe(v=>!v)} style={linkBanco}>{detalhe?"Esconder CDB por CDB":"Ver CDB por CDB"}</button></p>
       {detalhe&&<div style={{marginTop:8}}>
         {cxs.map(c=>{const k=cmps.get(c.id);return <Fragment key={c.id}>{varias&&(k.pares.length>0||k.soBanco.length>0)&&<p style={{fontSize:13,fontWeight:700,color:D.text2,margin:"10px 0 4px"}}>{c.conta?.nome||"Banco sem conta escolhida"}</p>}
         {k.pares.map(x=>linha(x.app.id,<>{x.app.descricao}<br/><span style={{color:D.text3,fontSize:11}}>no banco: {x.banco.nome}{x.banco.vencimento?` · vence ${dBRcurta(x.banco.vencimento)}`:""}</span>{x.difere.map(c=><span key={c.campo} style={{display:"block",color:D.gold,fontSize:11}}>{c.campo}: app {mostra(c.app)}, banco {mostra(c.banco)}</span>)}</>,<>
@@ -2863,10 +2913,11 @@ function CompararBanco({perfil,setData,currency,userId,seriesBCB,banco}){
         {a.cmp.soApp.length>0&&<div style={{marginTop:10}}><p style={{fontSize:13,fontWeight:700,color:D.text2,margin:"0 0 4px"}}>Só no app ({a.cmp.soApp.length})</p>{a.cmp.soApp.map(a=>linha(a.id,<>{a.descricao}<br/><span style={{color:D.text3,fontSize:11}}>{[a.data&&`desde ${dBRcurta(a.data)}`,`aplicado ${f(a.aplicado)}`,a.vencimento&&`vence ${dBRcurta(a.vencimento)}`].filter(Boolean).join(" · ")}</span></>,f(a.valor)))}<p style={p}>Pode ser de outro banco ou já resgatado.</p></div>}
       </div>}
     </>}
-  </Card>;
+  </Card></div>;
 }
-function InvestimentosTab({data,setData,currency,profileId,userId,banco}){
+function InvestimentosTab({data,setData,currency,profileId,userId,banco,sub}){
   const [view,setView]=useState("classe");
+  useEffect(()=>{if(sub?.v)setView(sub.v);},[sub]);
   const [perRF,setPerRF]=useState("mes");
   // Série histórica REAL do BCB (CDI diário + IPCA mensal) — busca 1x, cacheada
   // 12h em localStorage. IMPORTANTE: o cache não vale só por TEMPO — também
@@ -6088,6 +6139,11 @@ function AppInner(){
   const [conferindo,setConferindo]=useState(false),irPara=useRef(null),[pedidoBanco,setPedidoBanco]=useState(null);
   // Abre a revisão dos lançamentos do banco na aba Lançamentos do Brasil
   const revisarBanco=(lanc,conta)=>{setPedidoBanco({lanc,conta});if(profileId==="br")setTab(2);else{irPara.current=2;setProfileId("br");}window.scrollTo(0,0);};
+  const [tour,setTour]=useState(null),[subInv,setSubInv]=useState(null);
+  // leva ao país, à aba e à visão do passo; não mexe em dado nenhum
+  const irAoPasso=p=>{if(p.sub)setSubInv({v:p.sub});if(p.pais&&p.pais!==profileId){irPara.current=p.aba;setProfileId(p.pais);}else if(p.aba!==null)setTab(p.aba);};
+  // o que já foi visto fica no perfil: visto no computador, não reaparece no celular
+  const verNovidades=ids=>editarTudo(all=>{const v=marcarVistas(all.br?.novidadesVistas,ids);return JSON.stringify(v)===JSON.stringify(all.br?.novidadesVistas||[])?all:{...all,br:{...all.br,novidadesVistas:v}};});
   const banco={...useBanco(session?.user?.id,carregado>0,allData.br?.bancoConexoes),revisar:revisarBanco,conferir:id=>setConferindo(id)};
   const [recDepois,setRecDepois]=useState(false);const [recFora,setRecFora]=useState(()=>new Set()); // recorrentes a confirmar: adiado / desmarcados
   const [diaHoje,setDiaHoje]=useState(hojeLocal);
@@ -6648,6 +6704,8 @@ function AppInner(){
   if(recoveryToken)return <><style>{GS}</style><style>{GS2}</style><ResetPasswordScreen token={recoveryToken} onDone={m=>{setPostResetMsg(m);setRecoveryToken(null);}} onCancel={()=>setRecoveryToken(null)}/></>;
   if(!session)return <><style>{GS}</style><style>{GS2}</style><LoginScreen onLogin={handleLogin} initialMsg={postResetMsg}/></>;
 
+  const temBanco=!!banco.r?.bancos,temUso=PROFILES.some(p=>allData[p.id]?.transacoes?.length>0); // conta vazia não tem "o que mudou"
+  const novas=temUso?novidadesPara(allData.br?.novidadesVistas,{banco:temBanco}):[];
   const profile=PROFILES.find(p=>p.id===profileId);
   const currency=profile.currency;
   // Mescla com EMPTY e SANITIZA: garante que campos que devem ser array sejam array,
@@ -6697,7 +6755,7 @@ function AppInner(){
           <button title="Importar dados" onClick={()=>importRef.current.click()} style={{padding:"5px 10px",borderRadius:16,fontSize:11,cursor:"pointer",background:"transparent",border:`1px solid ${D.border}`,color:D.text3}}>⬆️</button>
           <button onClick={abrirBackups} title="Backups automáticos" style={{padding:"5px 10px",borderRadius:16,fontSize:11,cursor:"pointer",background:"transparent",border:`1px solid ${D.border}`,color:D.text3}}>🕒</button>
           <button onClick={()=>setModalPush(true)} title="Notificações" style={{padding:"5px 10px",borderRadius:16,fontSize:11,cursor:"pointer",background:"transparent",border:`1px solid ${D.border}`,color:D.text3}}>🔔</button>
-          <button onClick={()=>setAjuda(true)} title="Como usar o app" aria-label="Como usar o app" style={{padding:"5px 10px",borderRadius:16,fontSize:11,cursor:"pointer",background:"transparent",border:`1px solid ${D.border}`,color:D.text3}}>❓</button>
+          <button data-tour="botao-ajuda" onClick={()=>setAjuda(true)} title="Como usar o app" aria-label="Como usar o app" style={{padding:"5px 10px",borderRadius:16,fontSize:11,cursor:"pointer",background:"transparent",border:`1px solid ${D.border}`,color:D.text3}}>❓</button>
           <input ref={importRef} type="file" accept=".json" onChange={importar} style={{display:"none"}}/>
           </div>
         </div>
@@ -6714,6 +6772,7 @@ function AppInner(){
 
       {versaoNova&&<div style={{display:"flex",alignItems:"center",justifyContent:"space-between",gap:8,padding:"10px 14px",marginBottom:"1rem",borderRadius:12,border:`1px solid ${D.blue}66`,background:D.blue+"18"}}>
         <span style={{fontSize:12,color:D.text}}>Há uma versão nova do app.</span><Btn sm color={D.blue} onClick={()=>location.reload()}>Atualizar</Btn></div>}
+      {!!carregado&&!tour&&novas.length>0&&<NovidadesCard lista={novas} aoMostrar={setTour} aoFechar={()=>verNovidades(novidadesPara(allData.br?.novidadesVistas,{banco:temBanco,max:99}).map(n=>n.id))}/>}
       {!!carregado&&session&&banco.r?.bancos&&Array.isArray(allData.br?.investimentos)&&!(tab===4&&profileId==="br")&&<AvisoBanco key={session.user?.id} r={banco.r} perfil={allData.br} editar={fn=>editarTudo(all=>({...all,br:fn(all.br)}))} userId={session.user?.id} revisar={revisarBanco}/>}
       {recFeitos.length>0&&<Card style={{border:`1px solid ${D.purple}55`,marginBottom:"1rem"}}>
         <p style={{margin:0,fontSize:13,fontWeight:700,color:D.text}}>🔄 Recorrentes lançados automaticamente</p>
@@ -6897,14 +6956,15 @@ function AppInner(){
       {tab===1&&<BancosTab data={data} setData={setData} currency={currency}/>}
       {tab===2&&<LancamentosTab banco={banco} pedidoBanco={pedidoBanco} fimPedido={()=>setPedidoBanco(null)} recAuto={recAuto} ligarRecAuto={ligarRecAuto} allData={allData} editarTudo={editarTudo} setMes={setMes} data={data} setData={setData} currency={currency} mes={mes} profileId={profileId}/>}
       {tab===3&&<CartaoTab data={data} setData={setData} currency={currency} mes={mes}/>}
-      {tab===4&&<InvestimentosTab data={data} setData={setData} currency={currency} profileId={profileId} userId={session?.user?.id} banco={banco}/>}
+      {tab===4&&<InvestimentosTab data={data} setData={setData} currency={currency} profileId={profileId} userId={session?.user?.id} banco={banco} sub={subInv}/>}
       {tab===5&&<MetasTab data={data} setData={setData} currency={currency}/>}
       {tab===6&&<AnaliseTab data={data} setData={setData} investimentos={data.investimentos} profileId={profileId} market={profileId} currency={currency} userId={session?.user?.id}/>}
       {tab===7&&<SplitwiseTab currency={currency} userEmail={session?.user?.email} userId={session?.user?.id}/>}
       {tab===8&&<RelatoriosTab data={data} currency={currency}/>}
       {tab===9&&<PrevisaoTab key={profileId} data={data} setData={setData} currency={currency} profileId={profileId} projSal={projSal} setProjSal={setProjSal} allData={allData} cambio={cambio}/>}
       {conferindo&&banco.r?.bancos&&<ConferirContaModal r={banco.r} conexao={conferindo} perfil={allData.br} editar={fn=>editarTudo(all=>({...all,br:fn(all.br)}))} onClose={()=>setConferindo(false)}/>}
-      {ajuda&&<AjudaModal tab={tab} onClose={()=>setAjuda(false)} onIr={i=>{setAjuda(false);setTab(i);window.scrollTo(0,0);}}/>}
+      {tour&&<Tour key={tour.id} nov={tour} onde={{pais:profileId,aba:tab}} onIr={irAoPasso} onFim={()=>{verNovidades([tour.id]);setTour(null);setSubInv(null);}}/>}
+      {ajuda&&<AjudaModal tab={tab} novidades={NOVIDADES.filter(n=>n.precisa!=="banco"||temBanco)} aoMostrar={n=>{setAjuda(false);setTour(n);}} onClose={()=>setAjuda(false)} onIr={i=>{setAjuda(false);setTab(i);window.scrollTo(0,0);}}/>}
       {modalPush&&<Modal title="🔔 Notificações" onClose={()=>setModalPush(false)}>
         <p style={{fontSize:12,color:D.text2,marginTop:0,lineHeight:1.6}}>Receba um aviso na manhã do dia em que houver <b>provento a receber</b> ou <b>conta recorrente</b>. Ative em cada aparelho que quiser avisar.</p>
         <p style={{fontSize:11,color:D.text3,lineHeight:1.6}}>📱 iPhone: só funciona com o app instalado na <b>Tela de Início</b> e aberto por lá (iOS 16.4+). A notificação é enviada ~7h (Sydney).</p>
