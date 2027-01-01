@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {compararRF,naDataDoBanco,campos,dadosDoBanco,correcaoDoBanco,nomeDoBanco,planoBanco,analisarBanco,montarAjustes,aplicarAjustes,lancamentosDoBanco,semelhanca,taxaBanco,taxaApp} from "../src/banco.mjs";
+import {compararRF,naDataDoBanco,campos,dadosDoBanco,correcaoDoBanco,nomeDoBanco,planoBanco,analisarBanco,montarAjustes,aplicarAjustes,lancamentosDoBanco,conferirConta,semelhanca,taxaBanco,taxaApp} from "../src/banco.mjs";
 import {responder,diaBR} from "../api/bancos.mjs";
 import {categoriaInvestimento,categorizarItens,conciliar} from "../src/extrato.mjs";
 const IT="item-aaaa-1111",ENV={BANCOS_USER_ID:"leo",PLUGGY_CLIENT_ID:"cid",PLUGGY_CLIENT_SECRET:"SEGREDO",PLUGGY_ITEMS:IT};
@@ -235,7 +235,7 @@ test("api/bancos: lançamentos pelas páginas da v2, pendente marcado, sem cart�
   const[s,c]=await responder({metodo:"GET",autorizacao:"Bearer t",env:ENV,buscar:b,agora:Date.parse("2027-01-01T00:00:00Z")});assert.equal(s,200);
   assert.deepEqual(c.bancos[0].contas[0].lancamentos,[{id:"1",data:"2026-12-29",desc:"Pix enviado - Vinicius",valor:50,tipo:"despesa"},{id:"2",data:"2026-12-29",desc:"Pix enviado",valor:50,tipo:"despesa",pendente:true},{id:"4",data:"2026-12-29",desc:"PIX RECEBIDO Ana",valor:80,tipo:"receita"}]);
   assert.equal(c.bancos[0].contas[1].lancamentos,null);
-  const us=b.log.filter(u=>u.includes("transactions"));assert.equal(us.length,2);assert.ok(us[0].includes("dateFrom=2026-11-02")&&!us.some(u=>u.includes("cartao")));
+  const us=b.log.filter(u=>u.includes("transactions"));assert.equal(us.length,2);assert.ok(us[0].includes("dateFrom=2026-01-01")&&!us.some(u=>u.includes("cartao")));
   assert.ok(!/999\.888|111\.222|222\.333/.test(JSON.stringify(c)));
 });
 test("api/bancos: se só os lançamentos falham, o resto continua e vem null (não lista vazia)", async()=>{
@@ -280,4 +280,45 @@ test("lancamentosDoBanco: pendente nunca é importado, mas aparece; diz até que
   const r=lancamentosDoBanco(b,c6,{transacoes:[tApp("a","2026-12-01",100)]},"2027-01-01");
   assert.deepEqual([r.novos.map(i=>i.fitid),r.itens.length,r.ultima,r.processando.map(x=>x.id),r.atualizado],[["pl_1"],1,"2026-12-28",["2"],"2026-12-31T06:52:00Z"]);
   assert.equal(lancamentosDoBanco([bancoOk([],{contas:[contaPl(5,[])]})],c6,{transacoes:[tApp("a","2026-12-01",1)]}).ultima,null);
+});
+
+test("api/bancos: marca transferência para você mesmo sem mandar o nome do titular", async()=>{
+  const b0=falsoTx({paginas:[[{id:"1",date:"2026-12-29T15:00:00Z",amount:400,type:"CREDIT",description:"Pix recebido",paymentData:{payer:{name:"LEONARDO JOSÉ PARMA"}}},{id:"2",date:"2026-12-29T15:00:00Z",amount:4,type:"CREDIT",description:"Pix",paymentData:{payer:{name:"Outra Pessoa"}}}]]});
+  const b=async(u,o)=>u.includes("/accounts")?R(200,{results:[{id:"acc-1",type:"BANK",balance:1,owner:"Leonardo Jose Parma"}],totalPages:1}):b0(u,o);
+  const[,c]=await chama({},b),k=c.bancos[0].contas[0];
+  assert.deepEqual(k.lancamentos.map(l=>!!l.proprio),[true,false]);assert.ok(!("owner" in k));assert.ok(/^\d{4}-/.test(k.desde));
+  const it=categorizarItens([{tipo:"receita",descricao:"Leonardo",descricaoOrig:"x",valor:1,data:"2026-12-01",proprio:true}],{transacoes:[],catD:["Outros"],catR:["Outros"]});
+  assert.deepEqual([it[0].categoria,it[0].autoCat],["Transferência",true]);
+});
+test("lancamentosDoBanco: conta já a centavos do banco → não sugere importar (caso real 01/01/2027)", ()=>{
+  const l=[L("1","2026-12-20",2500),L("2","2026-12-28",14.77)],b=s=>[bancoOk([],{contas:[contaPl(s,l)]})];
+  // app: 1000 - 939.90 = 60,10 em 28/12; no dia 30 você já lançou -56,26
+  const p={transacoes:[tApp("a","2026-12-01",939.9),tApp("b","2026-12-30",56.26)]},r=lancamentosDoBanco(b(60.07),c6,p,"2027-01-01");
+  assert.deepEqual([r.saldoApp,r.dif,r.depois,r.novos.length,r.avisar],[60.1,-0.03,-56.26,2,false]);
+  const q=lancamentosDoBanco(b(60.10-2514.77),c6,p,"2027-01-01");assert.deepEqual([q.dif,q.avisar],[-2514.77,true]);
+  // só 60 dias na importação
+  assert.deepEqual(lancamentosDoBanco([bancoOk([],{contas:[contaPl(1,[L("v","2026-06-10",5),...l])]})],c6,{transacoes:[tApp("a","2026-01-01",1)]},"2027-01-01").novos.map(i=>i.fitid),["pl_2","pl_1"]);
+});
+test("conferirConta: cada lançamento cai em um grupo e os grupos somam a diferença", ()=>{
+  const lanc=[L("velho","2025-12-20",77),L("1","2026-02-01",100),L("2","2026-03-10",89.91),L("3","2026-05-05",300),L("4","2026-07-01",42),L("5","2026-08-01",207),L("6","2026-08-02",15,"receita")];
+  const txs=[tApp("i","2026-01-10",10),tApp("a","2026-02-01",100),tApp("b","2026-03-11",89.9),tApp("c","2026-05-20",300),tApp("d","2026-06-06",33),
+    tApp("e1","2026-08-01",200,{transfId:"x"}),tApp("e2","2026-08-01",7,{transfId:"x"}),tApp("f","2026-08-02",14.5,{tipo:"receita"}),tApp("g","2026-09-01",500)];
+  const saldo=500,c=conferirConta([bancoOk([],{contas:[contaPl(saldo,lanc,{desde:"2026-01-15"})]})],c6,{transacoes:txs});
+  assert.deepEqual([c.inicio,c.ultima,c.iguais,c.centavos.map(x=>[x.banco.fitid,x.app.id,x.delta]),c.outraData.map(x=>x.app.id),c.soBanco.map(x=>x.fitid),c.soApp.map(x=>x.id),c.depois.map(x=>x.id),c.antes],
+    ["2026-01-15","2026-08-02",2,[["pl_2","b",-0.01],["pl_6","f",0.5]],["c"],["pl_4"],["d"],["g"],1]);
+  assert.equal(c.saldoApp,1000-10-100-89.9-300-33-207+14.5);
+  const so=c.somas;assert.equal(Math.round((so.centavos+so.soBanco+so.soApp+so.inicio)*100),Math.round(c.dif*100));
+  assert.deepEqual([so.centavos,so.soBanco,so.soApp],[0.49,-42,33]);
+  // conta independente do começo: saldo do banco antes do período menos o do app
+  const bancoAntes=saldo+100+89.91+300+42+207-15,appAntes=1000-10;assert.equal(so.inicio,Math.round((bancoAntes-appAntes)*100)/100);
+  assert.equal(conferirConta([bancoOk([],{contas:[contaPl(1,null)]})],c6,{transacoes:txs}),null);
+});
+test("conferirConta: diferença grande de valor ou de data não é tratada como o mesmo lançamento", ()=>{
+  const f=(b,a)=>{const c=conferirConta([bancoOk([],{contas:[contaPl(0,[b,L("z","2026-12-31",1)],{desde:"2026-01-01"})]})],c6,{transacoes:[tApp("ini","2026-01-02",1),a]});return[c.centavos.length,c.outraData.length,c.soApp.filter(t=>t.id==="a").length];};
+  assert.deepEqual(f(L("1","2026-05-01",100),tApp("a","2026-05-02",100.99)),[1,0,0]);
+  assert.deepEqual(f(L("1","2026-05-01",100),tApp("a","2026-05-02",101.01)),[0,0,1]);
+  assert.deepEqual(f(L("1","2026-05-01",2),tApp("a","2026-05-02",2.5)),[0,0,1]);
+  assert.deepEqual(f(L("1","2026-05-01",100),tApp("a","2026-05-08",100.5)),[0,0,1]);
+  assert.deepEqual(f(L("1","2026-05-01",100),tApp("a","2026-06-01",100)),[0,1,0]);
+  assert.deepEqual(f(L("1","2026-05-01",100),tApp("a","2026-06-02",100)),[0,0,1]);
 });

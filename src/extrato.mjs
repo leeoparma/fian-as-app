@@ -105,7 +105,7 @@ export function limparEstabelecimento(orig){
 }
 const item=(data,desc,valor,tipo,extra)=>({data,descricao:limparEstabelecimento(desc),descricaoOrig:String(desc||"").replace(/\s+/g," ").trim(),valor:Math.abs(valor),tipo,...extra});
 // Lançamentos que vieram do banco conectado, no mesmo formato do arquivo de extrato.
-export const itensDoBanco=l=>(l||[]).map(x=>item(x.data,x.desc,x.valor,x.tipo,{fitid:"pl_"+x.id}));
+export const itensDoBanco=l=>(l||[]).map(x=>item(x.data,x.desc,x.valor,x.tipo,{fitid:"pl_"+x.id,...(x.proprio?{proprio:true}:{})}));
 // Comprar ou resgatar CDB não é gasto nem renda: vai para as categorias internas do app.
 export function categoriaInvestimento(it){
   const d=semAcento(`${it.descricaoOrig||""} ${it.descricao||""}`);
@@ -414,7 +414,7 @@ export function categorizarItens(itens,{transacoes,regras,bancoId,catD=[],catR=[
   const cat=criarCategorizador(transacoes,{ignorar}),padrao=l=>l.includes("Outros")?"Outros":l[0];
   return itens.map(it=>{
     if(it.manual||it.mov)return it;
-    const l=it.tipo==="receita"?catR:catD,r=acharRegra(regras,it,bancoId,l),c=r?r.categoria:categoriaInvestimento(it)||cat(it,l);
+    const l=it.tipo==="receita"?catR:catD,r=acharRegra(regras,it,bancoId,l),c=r?r.categoria:categoriaInvestimento(it)||(it.proprio?"Transferência":cat(it,l)); // de você para você não é renda nem gasto
     return {...it,categoria:c||padrao(l),autoCat:!!c,regraId:r?r.id:null};
   });
 }

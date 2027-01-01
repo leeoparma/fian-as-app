@@ -167,19 +167,55 @@ export function analisarBanco(bancos,ativos,{contas=[],fora=[],agora=Date.now()}
     paradoDesde:velho!==null&&agora-velho>5*864e5?new Date(velho).toISOString():null};
 }
 
+const contaCorrente=bancos=>{const cs=bancos.flatMap(b=>b.ok?b.contas:[]).filter(c=>c.tipo==="BANK"&&c.subtipo!=="SAVINGS_ACCOUNT"&&ehNum(c.saldo));return cs.length===1&&Array.isArray(cs[0].lancamentos)?cs[0]:null;};
+const cts=v=>Math.round(v*100),sinal=t=>(t.tipo==="receita"?1:-1)*cts(t.valor),somaS=l=>l.reduce((a,t)=>a+sinal(t),0);
+const ultimaDe=l=>l.reduce((m,x)=>x.data>m?x.data:m,"")||null,doApp=(perfil,conta)=>(perfil.transacoes||[]).filter(t=>t.bancoId===conta.id&&data(t.data));
+const menosDias=(d,n)=>new Date(Date.UTC(+d.slice(0,4),d.slice(5,7)-1,+d.slice(8,10)-n)).toISOString().slice(0,10);
+// Lançamentos do app que UM match de conciliar() consome: envio + taxa valem uma linha do banco.
+function txsDoPar(m,livres){
+  const t=livres.get(m.id);if(!t)return[];
+  const g=t.transfId?[...livres.values()].filter(x=>x.transfId===t.transfId&&x.tipo===t.tipo&&x.data===t.data):[t];
+  return g.length>1&&cts(m.valor)===g.reduce((a,x)=>a+cts(x.valor),0)?g:[t];
+}
 // Lançamentos da conta corrente que faltam no app. null = não dá para saber.
-// `avisar` só quando o saldo NÃO bate: se bate, o que sobrou já foi acertado de outro jeito.
+// Saldo comparado no MESMO DIA: o que você lançou depois do último dia que o banco mandou fica de fora.
+// `avisar` só se importar APROXIMA do saldo do banco. Caso real (01/01/2027): 11 linhas sem par, mas a
+// conta já estava a centavos do banco; importar levaria de 3,84 para -2.510,93.
 // Nada antes do 1º lançamento da conta no app: o saldo inicial já contém esse passado.
 export function lancamentosDoBanco(bancos,conta,perfil,hoje=null){
-  const cs=bancos.flatMap(b=>b.ok?b.contas:[]).filter(c=>c.tipo==="BANK"&&c.subtipo!=="SAVINGS_ACCOUNT"&&ehNum(c.saldo));
-  if(!conta||cs.length!==1||!Array.isArray(cs[0].lancamentos))return null;
-  const txs=perfil.transacoes||[],datas=txs.filter(t=>t.bancoId===conta.id&&data(t.data)).map(t=>t.data).sort(),fora=new Set(perfil.bancoLancFora||[]);
-  if(!datas.length)return null;
-  const todos=cs[0].lancamentos,prontos=todos.filter(l=>!l.pendente);
-  const itens=itensDoBanco(prontos).filter(i=>i.data>=datas[0]&&!fora.has(i.fitid)).sort((a,b)=>a.data<b.data?1:a.data>b.data?-1:0);
-  const novos=conciliar(itens,txs,conta.id).filter(i=>i.nivel!=="certa"&&i.nivel!=="provavel"),saldoApp=saldoBanco(conta,txs),dif=c2(cs[0].saldo-saldoApp);
-  return{itens,novos,saldoBanco:cs[0].saldo,saldoApp,dif,avisar:novos.length>0&&dif!==0,
+  const c=contaCorrente(bancos);if(!conta||!c)return null;
+  const txs=doApp(perfil,conta),fora=new Set(perfil.bancoLancFora||[]);if(!txs.length)return null;
+  const ini=[txs.map(t=>t.data).sort()[0],hoje?menosDias(hoje,60):""].sort()[1];
+  const todos=c.lancamentos,prontos=todos.filter(l=>!l.pendente),ultima=ultimaDe(prontos);
+  const itens=itensDoBanco(prontos).filter(i=>i.data>=ini&&!fora.has(i.fitid)).sort((a,b)=>a.data<b.data?1:a.data>b.data?-1:0);
+  const r=conciliar(itens,perfil.transacoes||[],conta.id),tem=i=>i.nivel==="certa"||i.nivel==="provavel",novos=r.filter(i=>!tem(i));
+  const livres=new Map(txs.map(t=>[t.id,t]));for(const i of r)if(tem(i))txsDoPar(i.match,livres).forEach(t=>livres.delete(t.id));
+  const depois=ultima?somaS([...livres.values()].filter(t=>t.data>ultima)):0;
+  const saldoApp=(cts(saldoBanco(conta,txs))-depois)/100,dif=cts(c.saldo)-cts(saldoApp);
+  return{itens,novos,saldoBanco:c.saldo,saldoApp,depois:depois/100,dif:dif/100,avisar:novos.length>0&&Math.abs(dif-somaS(novos))<Math.abs(dif),
     // para a tela explicar "está faltando o dia X": até onde o banco mandou e o que ele ainda processa
-    ultima:prontos.reduce((m,l)=>l.data>m?l.data:m,"")||null,atualizado:bancos.find(b=>b.contas.includes(cs[0]))?.atualizado||null,
+    ultima,atualizado:bancos.find(b=>b.contas.includes(c))?.atualizado||null,
     processando:todos.filter(l=>l.pendente&&(!hoje||l.data<=hoje)).sort((a,b)=>a.data<b.data?1:-1)};
+}
+// De onde vem a diferença de saldo? Cada lançamento cai em UM grupo, e os grupos somam exatamente `dif`:
+//   dif = centavos + soBanco - soApp + inicio      (tudo no dia `ultima`; `depois` fica à parte)
+export function conferirConta(bancos,conta,perfil){
+  const c=contaCorrente(bancos);if(!conta||!c)return null;
+  const txs=doApp(perfil,conta),prontos=c.lancamentos.filter(l=>!l.pendente),ultima=ultimaDe(prontos);if(!txs.length||!ultima)return null;
+  const ini=[txs.map(t=>t.data).sort()[0],c.desde||prontos.map(l=>l.data).sort()[0]].sort()[1];
+  const livres=new Map(txs.map(t=>[t.id,t])),centavos=[],outraData=[];let iguais=0;
+  const par=(b,l)=>{l.forEach(t=>livres.delete(t.id));const d=sinal(b)-somaS(l);if(d)centavos.push({banco:b,app:l[0],varios:l.length>1,delta:d/100});else iguais++;};
+  const resto=[];
+  for(const i of conciliar(itensDoBanco(prontos).filter(i=>i.data>=ini),txs,conta.id)){const l=i.match?txsDoPar(i.match,livres):[];if(l.length)par(i,l);else resto.push(i);}
+  const passo=(ok,peso,usa)=>{for(const b of [...resto]){const op=[...livres.values()].filter(t=>t.tipo===b.tipo&&ok(b,t));if(!op.length)continue;
+    const t=op.reduce((m,x)=>peso(b,x)<peso(b,m)?x:m);resto.splice(resto.indexOf(b),1);usa(b,t);}};
+  const dv=(b,t)=>Math.abs(cts(b.valor)-cts(t.valor));
+  // valor digitado com centavos diferentes, depois mesmo valor em outra data
+  passo((b,t)=>dias(b.data,t.data)<=3&&dv(b,t)<=100&&dv(b,t)<=cts(b.valor)*0.1,(b,t)=>dv(b,t)*10+dias(b.data,t.data),(b,t)=>par(b,[t]));
+  passo((b,t)=>dv(b,t)===0&&dias(b.data,t.data)<=31,(b,t)=>dias(b.data,t.data),(b,t)=>{livres.delete(t.id);outraData.push({banco:b,app:t});});
+  const L=[...livres.values()].sort((a,b)=>a.data<b.data?1:-1),antes=L.filter(t=>t.data<ini),depois=L.filter(t=>t.data>ultima),soApp=L.filter(t=>t.data>=ini&&t.data<=ultima);
+  const soBanco=resto.sort((a,b)=>a.data<b.data?1:-1),saldoApp=cts(saldoBanco(conta,txs))-somaS(depois),dif=cts(c.saldo)-saldoApp;
+  const delta=centavos.reduce((a,x)=>a+cts(x.delta),0);
+  return{inicio:ini,ultima,saldoBanco:c.saldo,saldoApp:saldoApp/100,dif:dif/100,iguais,centavos,outraData,soBanco,soApp,depois,antes:antes.length,
+    somas:{centavos:delta/100,soBanco:somaS(soBanco)/100,soApp:-somaS(soApp)/100,inicio:(dif-delta-somaS(soBanco)+somaS(soApp))/100}};
 }

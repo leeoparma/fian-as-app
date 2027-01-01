@@ -23,7 +23,7 @@ filtraFii, FII_PADRAO, serieRendimentosFii, resumoRendimentosFii, serieRecortada
 } from "./calc.mjs";
 import {buscarAjuda} from "./ajuda.mjs";
 import {SUPA_URL,SUPA_KEY} from "./supaPublico.mjs";
-import {analisarBanco,lancamentosDoBanco,naDataDoBanco,dadosDoBanco,nomeDoBanco,montarAjustes,aplicarAjustes} from "./banco.mjs";
+import {analisarBanco,lancamentosDoBanco,conferirConta,naDataDoBanco,dadosDoBanco,nomeDoBanco,montarAjustes,aplicarAjustes} from "./banco.mjs";
 import {decodificar,parseOFX,parseCSV,parsePDF,montarLinhas,criarApelidos,casarRecorrencias,acharRegra,regraCasa,salvarRegra,categorizarItens,textoDeRegra,sugerirBanco,conciliar,acharIgual,aplicarImportacao,acharOutraPonta,lerValor} from "./extrato.mjs";
 import {criarSync,mesclar3} from "./sync.mjs";
 import pdfUrl from "pdfjs-dist/legacy/build/pdf.min.mjs?url";
@@ -2012,7 +2012,7 @@ function RegrasModal({regras,setData,transacoes,bancos,catD,catR,onClose}){
 }
 
 // ── Revisão da importação de extrato ──────────────────────────────────────────
-function RevisarImport({allData,profileId,itens,setItens,info,banco,bancos,catD,catR,currency,onBanco,onInverter,onClose,onConfirmar,regras,onRegra}){
+function RevisarImport({allData,profileId,itens,setItens,info,banco,bancos,catD,catR,currency,onBanco,onInverter,onClose,onConfirmar,regras,onRegra,onConferir}){
   const [regraEm,setRegraEm]=useState(null); // índice da linha com o formulário aberto
   const dBR=s=>String(s||"").split("-").reverse().join("/");
   const muda=(i,x)=>setItens(arr=>arr.map((it,k)=>k===i?{...it,...x}:it));
@@ -2037,7 +2037,7 @@ function RevisarImport({allData,profileId,itens,setItens,info,banco,bancos,catD,
   const Valor=({it,i})=><button title="Tocar troca entre entrada e saída" onClick={()=>onInverter(new Set([i]))} style={{border:it.sinalIncerto?`1px dashed ${D.gold}`:"1px solid transparent",background:"none",cursor:"pointer",borderRadius:6,padding:"4px 6px",fontSize:13,fontWeight:700,color:it.tipo==="receita"?D.green:D.red,flexShrink:0}}>{it.tipo==="receita"?"+":"−"}{fmtM(it.valor,currency)}</button>;
   const aviso=(cor,txt)=><p style={{fontSize:12,color:cor,margin:0,lineHeight:1.5}}>{txt}</p>;
   // Do banco: prova pelo saldo. Faz a importação de mentira e compara com o saldo que o banco informou.
-  const contaApp=bancos.find(b=>b.id===banco),saldoDepois=info.doBanco&&info.doBanco===banco&&contaApp?saldoBancoCalc(contaApp,aplicarImportacao(allData,profileId,banco,itens.filter(x=>x.incluir||x.ajustar),{uid}).all[profileId]?.transacoes||txsPerfil):null;
+  const contaApp=bancos.find(b=>b.id===banco),saldoDepois=info.doBanco&&info.doBanco===banco&&contaApp?-(info.lanc?.depois||0)+saldoBancoCalc(contaApp,aplicarImportacao(allData,profileId,banco,itens.filter(x=>x.incluir||x.ajustar),{uid}).all[profileId]?.transacoes||txsPerfil):null;
   const certas=info.doBanco?rep.filter(x=>x.it.nivel==="certa"):[],repVer=rep.filter(x=>!certas.includes(x));
   return <Modal title={info.doBanco?`🏦 Lançamentos de ${contaApp?.nome||"sua conta"}`:"📥 Revisar importação"} onClose={onClose} wide>
     <label style={{fontSize:12,color:D.text2,display:"block"}}>Conta deste extrato
@@ -2048,7 +2048,7 @@ function RevisarImport({allData,profileId,itens,setItens,info,banco,bancos,catD,
     </label>
     <p style={{fontSize:13,color:D.text,margin:0}}><b>{novos.length}</b> novo{novos.length!==1?"s":""}{certas.length>0&&<span style={{color:D.text3}}> · {certas.length} já no app</span>}{repVer.length>0&&<span style={{color:D.gold}}> · <b>{repVer.length}</b> {info.doBanco?"talvez ":""}repetido{repVer.length!==1?"s":""} (não ser{repVer.length!==1?"ão":"á"} importado{repVer.length!==1?"s":""})</span>}</p>
     {info.lanc&&<AteOndeVeio lanc={info.lanc} currency={currency}/>}
-    {certas.length>0&&<details style={{fontSize:12,color:D.text3}}><summary style={{cursor:"pointer"}}>Ver os {certas.length} que já estão no app</summary><div style={{maxHeight:150,overflowY:"auto",marginTop:4}}>{certas.map(({it,i})=><p key={i} style={{margin:"3px 0"}}>{dBR(it.data)} · {it.descricao} · {it.tipo==="receita"?"+":"−"}{fmtM(it.valor,currency)} = “{it.match.descricao}”</p>)}</div></details>}
+    {certas.length>0&&<details style={{fontSize:12,color:D.text3}}><summary style={{cursor:"pointer"}}>{certas.length===1?"Ver o que já está no app":`Ver os ${certas.length} que já estão no app`}</summary><div style={{maxHeight:150,overflowY:"auto",marginTop:4}}>{certas.map(({it,i})=><p key={i} style={{margin:"3px 0"}}>{dBR(it.data)} · {it.descricao} · {it.tipo==="receita"?"+":"−"}{fmtM(it.valor,currency)} = “{it.match.descricao}”</p>)}</div></details>}
     {info.doBanco&&aviso(D.text3,"Desmarque o que não quiser: ele não volta a aparecer.")}
     {c&&c.ok===c.total&&aviso(D.green,`✓ Os ${c.total} valores batem com a coluna de saldo do extrato.`)}
     {c&&c.ok<c.total&&aviso(D.gold,`⚠️ ${c.ok} de ${c.total} valores batem com o saldo do extrato. Confira os demais com o PDF.`)}
@@ -2080,6 +2080,7 @@ function RevisarImport({allData,profileId,itens,setItens,info,banco,bancos,catD,
           <select value={it.mov?it.mov.alvo:it.categoria} aria-label="Categoria ou transferência" onChange={e=>escolher(i,it,e.target.value)} style={{flex:1,minWidth:0,padding:"4px 6px",fontSize:12,border:`1px solid ${it.mov?D.blue:it.autoCat?D.border:D.gold}`}}>
             <optgroup label="Categoria">{[...(it.tipo==="receita"?catR:catD)].sort((a,b)=>a.localeCompare(b,"pt-BR")).map(k=><option key={k} value={k}>{k}</option>)}</optgroup>
             {(c=>!(it.tipo==="receita"?catR:catD).includes(c)&&<optgroup label="Investimento (não conta como gasto nem renda)"><option value={c}>{c==="Resgate"?"📈 Resgate":"📈 Aplicação"}</option></optgroup>)(it.tipo==="receita"?"Resgate":"Aplicação")}
+            {(it.proprio||it.categoria==="Transferência")&&<optgroup label="Entre contas suas (não conta como gasto nem renda)"><option value="Transferência">↔ De você para você, conta fora do app</option></optgroup>}
             {outros.length>0&&<optgroup label="Transferência entre suas contas">{outros.map(b=><option key={b.id} value={"b:"+b.id}>{it.tipo==="despesa"?(b.tipo==="cartão"?"↔ Paguei a fatura: ":"↔ Foi para: "):"↔ Veio de: "}{b.nome}</option>)}</optgroup>}
             <optgroup label="Transferência entre países">{paises.map(p=><option key={p.id} value={"p:"+p.id}>{it.tipo==="despesa"?"💱 Enviei para: ":"💱 Recebi de: "}{p.label}</option>)}</optgroup>
           </select>
@@ -2100,11 +2101,16 @@ function RevisarImport({allData,profileId,itens,setItens,info,banco,bancos,catD,
         {it.mov?.alvo.startsWith("b:")&&(()=>{const b=bancos.find(x=>x.id===it.mov.alvo.slice(2)),t=acharOutraPonta(txsPerfil,{...it,bancoId:b?.id});return <p style={{margin:"4px 0 0 26px",fontSize:11,color:D.blue}}>{t?`Vou ligar com “${t.descricao}” de ${dBR(t.data)}, que já está em ${b?.nome}.`:`Lanço também a ${it.tipo==="despesa"?"entrada":"saída"} em ${b?.nome}.`}</p>;})()}
         {it.incluir&&(()=>{const s=sugestao(it);return s&&<button onClick={()=>escolher(i,it,"b:"+s.b.id)} style={{margin:"5px 0 0 26px",padding:"4px 8px",borderRadius:6,border:`1px solid ${D.blue}66`,background:"none",color:D.blue,cursor:"pointer",fontSize:11,textAlign:"left"}}>↔ Parece transferência: {s.b.nome} tem o mesmo valor em {dBR(s.t.data)}. Tocar para marcar</button>;})()}
         {it.descricaoOrig.toLowerCase()!==it.descricao.toLowerCase()&&<p style={{margin:"4px 0 0 26px",fontSize:10,color:D.text3,overflowWrap:"anywhere"}}>No extrato: {it.descricaoOrig}</p>}
+        {it.proprio&&!it.mov&&<p style={{margin:"4px 0 0 26px",fontSize:11,color:D.blue}}>↔ É você mesmo. Se a outra conta está no app, escolha ela na lista acima.</p>}
         {it.recorrenciaId&&<p style={{margin:"4px 0 0 26px",fontSize:11,color:D.purple}}>🔄 Conta como a recorrente “{it.recNome}” deste mês.</p>}
         {it.nivel==="outra"&&<p style={{margin:"4px 0 0 26px",fontSize:11,color:D.gold}}>⚠️ Igual a “{it.match.descricao}” em {bancos.find(b=>b.id===it.match.bancoId)?.nome||"outra conta"}. A conta escolhida acima está certa?</p>}
       </div>)}
     </div>
-    {saldoDepois!==null&&(()=>{const d=Math.round((info.saldo-saldoDepois)*100)/100;return <div style={{padding:"8px 10px",borderRadius:8,background:(d===0?D.green:D.gold)+"14",border:`1px solid ${d===0?D.green:D.gold}55`}}>{aviso(d===0?D.green:D.gold,d===0?`✓ Importando estes, o saldo fica ${fmtM(saldoDepois,currency)}, igual ao banco.`:`Importando estes, o app fica com ${fmtM(saldoDepois,currency)} e o banco tem ${fmtM(info.saldo,currency)}. Diferença de ${fmtM(Math.abs(d),currency)}.`)}</div>;})()}
+    {saldoDepois!==null&&(()=>{const d=Math.round((info.saldo-saldoDepois)*100)/100,hoje=info.lanc.dif,pior=Math.abs(d)>Math.abs(hoje),cor=pior?D.red:d===0?D.green:D.gold,dia=info.lanc.ultima?`em ${dBRcurta(info.lanc.ultima)} `:"";
+      return <div style={{padding:"8px 10px",borderRadius:8,background:cor+"14",border:`1px solid ${cor}55`}}>
+        {aviso(cor,pior?`✋ Não importe. Sem eles, a diferença para o banco é de ${fmtM(Math.abs(hoje),currency)}; com eles, vai para ${fmtM(Math.abs(d),currency)}. Esse dinheiro já está no app, lançado de outro jeito.`:d===0?`✓ ${inc.length?"Importando estes, o":"O"} saldo ${dia}fica ${fmtM(saldoDepois,currency)}, igual ao banco.`:`${inc.length?"Importando estes, o":"O"} app ${dia}fica com ${fmtM(saldoDepois,currency)} e o banco tem ${fmtM(info.saldo,currency)}. Diferença de ${fmtM(Math.abs(d),currency)}.`)}
+        {d!==0&&onConferir&&<button onClick={onConferir} style={{border:"none",background:"none",color:D.blue,cursor:"pointer",fontSize:12,textDecoration:"underline",padding:0,marginTop:4}}>Achar de onde vem a diferença</button>}
+      </div>;})()}
     <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8,flexWrap:"wrap",fontSize:12}}>
       <span><span style={{color:D.green}}>+{fmtM(soma("receita"),currency)}</span> · <span style={{color:D.red}}>−{fmtM(soma("despesa"),currency)}</span></span>
       {!info.doBanco&&<button onClick={()=>onInverter(null)} style={{border:"none",background:"none",color:trocado?D.gold:D.text3,cursor:"pointer",fontSize:12,textDecoration:"underline"}}>Inverter entradas e saídas</button>}
@@ -2243,7 +2249,9 @@ ${paginas}
   function abrirDoBanco(lanc,conta){
     const apelido=criarApelidos(data.transacoes);
     const itens=lanc.itens.map(t=>{const nome=apelido(t);return {...t,...(nome?{descricao:nome}:{})};});
-    setImpInfo({doBanco:conta.id,saldo:lanc.saldoBanco,lanc});setImpBanco(conta.id);setImpItens(marcarImport(itens,conta.id));
+    setImpInfo({doBanco:conta.id,saldo:lanc.saldoBanco,lanc});setImpBanco(conta.id);
+    // Se importar afasta do saldo do banco, nada vem marcado
+    setImpItens(marcarImport(itens,conta.id).map(x=>lanc.avisar?x:{...x,incluir:false}));
   }
   useEffect(()=>{if(pedidoBanco&&profileId==="br"){abrirDoBanco(pedidoBanco.lanc,pedidoBanco.conta);fimPedido();}},[pedidoBanco,profileId]);
   const doBanco=profileId==="br"&&banco?.r?.bancos?analisarBanco(banco.r.bancos,ativosRF(data.investimentos,null),{contas:data.bancos}):null;
@@ -2374,7 +2382,7 @@ ${paginas}
 
     {impItens&&<RevisarImport itens={impItens} setItens={setImpItens} info={impInfo||{}} banco={impBanco} bancos={data.bancos} catD={catD} catR={catR} currency={currency}
       allData={allData} profileId={profileId} onBanco={v=>{setImpBanco(v);setImpItens(arr=>marcarImport(arr.map(x=>x.mov?.alvo==="b:"+v?{...x,mov:null}:x),v));}} onInverter={inverterTipo}
-      onClose={()=>{setImpItens(null);setImpInfo(null);}} onConfirmar={confirmarImport} regras={data.regrasImportacao||[]} onRegra={regraNaRevisao}/>}
+      onClose={()=>{setImpItens(null);setImpInfo(null);}} onConfirmar={confirmarImport} onConferir={()=>{setImpItens(null);setImpInfo(null);banco.conferir();}} regras={data.regrasImportacao||[]} onRegra={regraNaRevisao}/>}
     {modalRegras&&<RegrasModal regras={data.regrasImportacao||[]} setData={setData} transacoes={data.transacoes} bancos={data.bancos} catD={catD} catR={catR} onClose={()=>setModalRegras(false)}/>}
 
     <Card style={{border:`1px solid ${D.gold}44`}}>
@@ -2416,7 +2424,8 @@ ${paginas}
     <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(150px,1fr))",gap:8}}>
       <Btn onClick={()=>{setModal("tx");setForm({});}}>+ Lançamento completo</Btn>
       <Btn onClick={abrirImport} disabled={impLendo} outline>{impLendo?"Lendo arquivo…":"📥 Importar extrato"}</Btn>
-      {lancBanco&&<Btn outline onClick={()=>lancBanco.novos.length?abrirDoBanco(lancBanco,doBanco.conta):alert(`Nada novo em ${doBanco.conta.nome}.${lancBanco.ultima?` O banco mandou lançamentos até ${dBRcurta(lancBanco.ultima)}.`:""}${lancBanco.processando.length?` ${lancBanco.processando.length} ainda em processamento.`:""}\n\nO que é mais novo entra na próxima atualização, uma vez por dia.`)}>🏦 Trazer de {doBanco.conta.nome}{lancBanco.novos.length?` (${lancBanco.novos.length})`:""}</Btn>}
+      {lancBanco&&<Btn outline onClick={()=>lancBanco.novos.length?abrirDoBanco(lancBanco,doBanco.conta):alert(`Nada novo em ${doBanco.conta.nome}.${lancBanco.ultima?` O banco mandou lançamentos até ${dBRcurta(lancBanco.ultima)}.`:""}${lancBanco.processando.length?` ${lancBanco.processando.length} ainda em processamento.`:""}\n\nO que é mais novo entra na próxima atualização, uma vez por dia.`)}>🏦 Trazer de {doBanco.conta.nome}{lancBanco.avisar?` (${lancBanco.novos.length})`:""}</Btn>}
+      {lancBanco&&lancBanco.dif!==0&&<Btn outline onClick={()=>banco.conferir()}>🔎 Conferir {doBanco.conta.nome}</Btn>}
       <Btn onClick={()=>setShowNF(true)} color={D.text2} outline sm>📷 Nota fiscal com IA</Btn>
       <Btn onClick={()=>{setModalOrc(true);setOrcForm({});}} color={D.text2} outline sm>🎯 Orçamento</Btn>
       <Btn onClick={()=>setModalRegras(true)} color={D.text2} outline sm>🏷 Regras de categoria</Btn>
@@ -2625,7 +2634,7 @@ function useBanco(userId,pronto){
     setR(null);if(!userId||!pronto)return;
     const olhar=()=>{
       if(document.visibilityState==="hidden")return;
-      const c=lsGet(kBanco(userId)),antiga=c?.r?.bancos?.some(b=>b.contas.some(x=>x.lancamentos===undefined)),idade=c&&!antiga?Date.now()-c.ts:Infinity; // antiga = guardada antes de 01/01/2027, sem lançamentos
+      const c=lsGet(kBanco(userId)),antiga=c?.r?.bancos?.some(b=>b.contas.some(x=>x.tipo==="BANK"&&x.desde===undefined)),idade=c&&!antiga?Date.now()-c.ts:Infinity; // antiga = guardada antes de 01/01/2027, sem lançamentos
       if(c?.r?.bancos)setR(x=>x||c.r);
       if(idade>(c?.nao?24:6)*36e5&&Date.now()-ultima.current>10*6e4)buscar(true);
     };
@@ -2683,6 +2692,38 @@ function AvisoBanco({r,perfil,editar,userId,revisar}){
       </>}
   </Card>;
 }
+// Mostra de qual lançamento vem a diferença de saldo. Os grupos somam exatamente a diferença.
+function ConferirContaModal({r,perfil,editar,onClose}){
+  const currency=PROFILES.find(p=>p.id==="br").currency,f=v=>fmtM(v,currency),sg=v=>(v>0?"+":v<0?"−":"")+f(Math.abs(v));
+  const [feito,setFeito]=useState(null);
+  const conta=analisarBanco(r.bancos,ativosRF(perfil.investimentos,null),{contas:perfil.bancos}).conta,c=conferirConta(r.bancos,conta,perfil);
+  const p={fontSize:12,color:D.text3,lineHeight:1.5,margin:0},val=t=>(t.tipo==="receita"?"+":"−")+f(t.valor);
+  if(!c)return <Modal title="🔎 Conferir conta" onClose={onClose}><p style={p}>Ainda não dá para conferir: o banco não mandou os lançamentos desta conta. Toque em Buscar de novo no quadro Conferir com o banco.</p></Modal>;
+  const mudar=(faz,desfaz,texto)=>{editar(faz);setFeito({texto,volta:()=>editar(desfaz)});};
+  const corrigir=()=>{const novo=new Map(c.centavos.filter(x=>!x.varios).map(x=>[x.app.id,x.banco.valor])),velho=new Map(c.centavos.map(x=>[x.app.id,x.app.valor])),põe=m=>d=>({...d,transacoes:d.transacoes.map(t=>m.has(t.id)?{...t,valor:m.get(t.id)}:t)});mudar(põe(novo),põe(velho),`${novo.size===1?"1 valor corrigido":`${novo.size} valores corrigidos`}.`);};
+  const acertar=()=>{const v=c.dif,soma=x=>d=>({...d,bancos:d.bancos.map(b=>b.id===conta.id?{...b,saldoInicial:Math.round(((+b.saldoInicial||0)+x)*100)/100}:b)});mudar(soma(v),soma(-v),`Saldo inicial ajustado em ${sg(v)}.`);};
+  const corrigiveis=c.centavos.filter(x=>!x.varios),linha=(k,a,b)=><div key={k} style={{display:"flex",justifyContent:"space-between",gap:8,padding:"5px 0",borderTop:`1px solid ${D.border}`,fontSize:12}}><span style={{color:D.text2,minWidth:0,overflowWrap:"anywhere"}}>{a}</span><span style={{whiteSpace:"nowrap",textAlign:"right",color:D.text}}>{b}</span></div>;
+  const nome=t=>t.descricao||"Sem descrição",bloco=(titulo,soma,dica,filhos)=><div style={{background:D.bg3,borderRadius:10,padding:"10px 12px"}}><div style={{display:"flex",justifyContent:"space-between",gap:8,fontSize:13,fontWeight:700,color:D.text}}><span>{titulo}</span>{soma!==null&&<span style={{whiteSpace:"nowrap"}}>{sg(soma)}</span>}</div>{dica&&<p style={{...p,margin:"2px 0 4px"}}>{dica}</p>}{filhos}</div>;
+  const compensa=c.soBanco.length>0&&c.dif!==0&&Math.abs(c.somas.soBanco)>=1&&Math.abs(c.dif)<1;
+  return <Modal title={`🔎 Conferir ${conta.nome}`} onClose={onClose} wide>
+    {feito&&<Feito feito={feito} fechar={()=>setFeito(null)}/>}
+    <div style={{padding:"10px 12px",borderRadius:10,background:(c.dif===0?D.green:D.gold)+"14",border:`1px solid ${c.dif===0?D.green:D.gold}55`,fontSize:13,color:D.text2,lineHeight:1.6}}>
+      No fim de {dBRcurta(c.ultima)}: banco <b style={{color:D.text}}>{f(c.saldoBanco)}</b> · app <b style={{color:D.text}}>{f(c.saldoApp)}</b><br/>
+      <b style={{color:c.dif===0?D.green:D.gold}}>{c.dif===0?"✓ Iguais, centavo por centavo.":`Diferença de ${f(Math.abs(c.dif))}: o app está com ${c.dif>0?"menos":"mais"}.`}</b>
+    </div>
+    <p style={p}>{c.iguais} {c.iguais===1?"lançamento igual":"lançamentos iguais"} desde {dBRcurta(c.inicio)}.{c.dif!==0?" A diferença vem daqui (a soma dos blocos dá exatamente ela):":""}</p>
+    <div style={{overflowY:"auto",maxHeight:"52vh",display:"flex",flexDirection:"column",gap:8}}>
+      {compensa&&<p style={{...p,color:D.gold}}>Os blocos quase se anulam: o mesmo dinheiro foi lançado de outro jeito no app. Não importe os do banco sem antes apagar os equivalentes do app.</p>}
+      {c.centavos.length>0&&bloco("Mesmo lançamento, valor diferente",c.somas.centavos,null,<>{c.centavos.map((x,i)=>linha(i,<>{nome(x.app)}<br/><span style={{color:D.text3,fontSize:11}}>{dBRcurta(x.banco.data)} · no banco: {nome(x.banco)}</span></>,<>app {f(x.app.valor)}<br/>banco {f(x.banco.valor)}</>))}{corrigiveis.length>0&&<div style={{marginTop:8}}><Btn sm onClick={corrigir}>Usar o valor do banco {corrigiveis.length===1?"neste":`nestes ${corrigiveis.length}`}</Btn></div>}</>)}
+      {c.soBanco.length>0&&bloco(`Só no banco (${c.soBanco.length})`,c.somas.soBanco,"Não achei par no app.",c.soBanco.map((t,i)=>linha(i,<>{dBRcurta(t.data)} · {nome(t)}</>,val(t))))}
+      {c.soApp.length>0&&bloco(`Só no app (${c.soApp.length})`,c.somas.soApp,"Não achei par no banco. Veja se foi digitado com outro valor ou duas vezes.",c.soApp.map((t,i)=>linha(i,<>{dBRcurta(t.data)} · {nome(t)}<br/><span style={{color:D.text3,fontSize:11}}>{t.categoria}</span></>,val(t))))}
+      {c.somas.inicio!==0&&bloco(`Antes de ${dBRcurta(c.inicio)}`,c.somas.inicio,"Já vinha de antes: saldo inicial da conta ou lançamentos mais antigos que o banco não manda.",null)}
+      {c.outraData.length>0&&<details style={{fontSize:12,color:D.text3}}><summary style={{cursor:"pointer"}}>{c.outraData.length===1?"1 com o mesmo valor em outra data":`${c.outraData.length} com o mesmo valor em outra data`} (não muda o saldo)</summary>{c.outraData.map((x,i)=>linha(i,<>{nome(x.app)}<br/><span style={{color:D.text3,fontSize:11}}>app {dBRcurta(x.app.data)} · banco {dBRcurta(x.banco.data)} · {nome(x.banco)}</span></>,val(x.app)))}</details>}
+      {c.depois.length>0&&<details style={{fontSize:12,color:D.text3}}><summary style={{cursor:"pointer"}}>{c.depois.length===1?"1 lançado":`${c.depois.length} lançados`} no app depois de {dBRcurta(c.ultima)} (o banco ainda não mandou; fora desta conta)</summary>{c.depois.map((t,i)=>linha(i,<>{dBRcurta(t.data)} · {nome(t)}</>,val(t)))}</details>}
+    </div>
+    {c.dif!==0&&Math.abs(c.dif)<1&&<div><p style={{...p,marginBottom:6}}>Não vale procurar por centavos? Somo {sg(c.dif)} no saldo inicial da conta e ela fica igual ao banco. Nenhum lançamento muda.</p><Btn sm outline onClick={acertar}>Acertar só os centavos</Btn></div>}
+  </Modal>;
+}
 function CompararBanco({perfil,setData,currency,userId,seriesBCB,banco}){
   const {r,ocupado,buscar}=banco,[copiou,setCopiou]=useState(false),[feito,setFeito]=useState(null),[detalhe,setDetalhe]=useState(false);
   const valorEm=(id,dia)=>{const i=perfil.investimentos.find(x=>x.id===id);return i?calcValorAtualRFHistorico(i,seriesBCB,new Date(dia+"T12:00:00")).valor:NaN;};
@@ -2690,7 +2731,7 @@ function CompararBanco({perfil,setData,currency,userId,seriesBCB,banco}){
   const msg={login:"Sua sessão venceu. Saia e entre de novo.",rede:"Sem conexão. Tente de novo.",sem_acesso:"Este login não é o autorizado a ver os dados do banco.",chave_recusada:"A Pluggy recusou a chave. Confira o Client ID e o Client Secret no Vercel.",pluggy_fora_do_ar:"A Pluggy não respondeu. Tente mais tarde.",login_fora_do_ar:"Não consegui conferir seu login agora. Tente mais tarde."};
   const bancos=r?.bancos||[],a=r?.bancos?analisarBanco(bancos,ativosRF(perfil.investimentos,seriesBCB),{contas:perfil.bancos,fora:perfil.bancoFora||[]}):null;
   const comErro=a?.comErro||[],plano=a?.plano||[],conta=a?.conta,cmp=a?naDataDoBanco(a.cmp,valorEm,hojeLocal()):null;
-  const correntes=bancos.flatMap(b=>b.contas).filter(c=>c.tipo==="BANK"&&c.saldo!=null),noApp=conta?saldoBancoCalc(conta,perfil.transacoes):null,difConta=conta&&correntes.length===1?correntes[0].saldo-noApp:null,lanc=a&&!comErro.length?lancamentosDoBanco(bancos,conta,perfil,hojeLocal()):null;
+  const correntes=bancos.flatMap(b=>b.contas).filter(c=>c.tipo==="BANK"&&c.saldo!=null),lanc=a&&!comErro.length?lancamentosDoBanco(bancos,conta,perfil,hojeLocal()):null,noApp=lanc?lanc.saldoApp:conta?saldoBancoCalc(conta,perfil.transacoes):null,difConta=lanc?lanc.dif:null;
   const mostra=v=>mostraBanco(v,currency);
   const linha=(k,a,b)=><div key={k} style={{display:"flex",justifyContent:"space-between",gap:8,padding:"6px 0",borderTop:`1px solid ${D.border}`,fontSize:12}}><span style={{color:D.text2,minWidth:0,overflowWrap:"anywhere"}}>{a}</span><span style={{whiteSpace:"nowrap",textAlign:"right"}}>{b}</span></div>;
   const somaApp=(cmp?.pares||[]).reduce((t,x)=>t+x.app.valor,0),somaBanco=(cmp?.pares||[]).reduce((t,x)=>t+(x.banco.bruto??x.banco.liquido),0);
@@ -2718,9 +2759,10 @@ function CompararBanco({perfil,setData,currency,userId,seriesBCB,banco}){
       </div>:<p style={{...p,color:D.gold}}>Nenhum ativo casou com segurança. Veja CDB por CDB abaixo.</p>}
       {correntes.length>0&&<div style={{marginTop:8,padding:"10px 12px",background:D.bg3,borderRadius:10}}>
         {correntes.map((c,i)=><div key={i} style={{display:"flex",justifyContent:"space-between",gap:8,fontSize:13,color:D.text2}}><span>Conta no banco{correntes.length>1?` · ${c.nome}`:""}</span><b style={{color:D.text}}>{f(c.saldo)}</b></div>)}
-        {conta&&<div style={{display:"flex",justifyContent:"space-between",gap:8,fontSize:13,color:D.text2,marginTop:4}}><span>{conta.nome} no app</span><b style={{color:D.text}}>{f(noApp)}</b></div>}
-        {difConta!==null&&<p style={{...p,color:Math.abs(difConta)<0.005?D.green:D.gold}}>{Math.abs(difConta)<0.005?"✓ Saldo igual.":`O banco tem ${f(Math.abs(difConta))} a ${difConta>0?"mais":"menos"}. Falta lançar algo no app, ou é movimento de hoje que o banco ainda não mandou.`}</p>}
+        {conta&&<div style={{display:"flex",justifyContent:"space-between",gap:8,fontSize:13,color:D.text2,marginTop:4}}><span>{conta.nome} no app{lanc?.ultima?`, em ${dBRcurta(lanc.ultima)}`:""}</span><b style={{color:D.text}}>{f(noApp)}</b></div>}
+        {difConta!==null&&<p style={{...p,color:Math.abs(difConta)<0.005?D.green:D.gold}}>{Math.abs(difConta)<0.005?"✓ Saldo igual.":`O banco tem ${f(Math.abs(difConta))} a ${difConta>0?"mais":"menos"}. `}</p>}
         {lanc&&<AteOndeVeio lanc={lanc} currency={currency} style={{marginTop:6}}/>}
+        {difConta!==null&&difConta!==0&&<div style={{marginTop:8}}><Btn sm outline onClick={()=>banco.conferir()}>🔎 Achar a diferença</Btn></div>}
         {lanc?.avisar&&<div style={{marginTop:8}}><Btn sm onClick={()=>banco.revisar(lanc,conta)}>Revisar {lanc.novos.length===1?"1 lançamento novo":`${lanc.novos.length} lançamentos novos`}</Btn></div>}
       </div>}
       {plano.length>0?<div style={{marginTop:10}}>
@@ -5959,10 +6001,10 @@ function AppInner(){
   // (recorrência, foto mensal) esperam por isto: rodando antes, elas editavam
   // o cache velho e ele era empurrado por cima do que outro aparelho salvou.
   const [carregado,setCarregado]=useState(0);
-  const irPara=useRef(null),[pedidoBanco,setPedidoBanco]=useState(null);
+  const [conferindo,setConferindo]=useState(false),irPara=useRef(null),[pedidoBanco,setPedidoBanco]=useState(null);
   // Abre a revisão dos lançamentos do banco na aba Lançamentos do Brasil
   const revisarBanco=(lanc,conta)=>{setPedidoBanco({lanc,conta});if(profileId==="br")setTab(2);else{irPara.current=2;setProfileId("br");}window.scrollTo(0,0);};
-  const banco={...useBanco(session?.user?.id,carregado>0),revisar:revisarBanco};
+  const banco={...useBanco(session?.user?.id,carregado>0),revisar:revisarBanco,conferir:()=>setConferindo(true)};
   const [recDepois,setRecDepois]=useState(false);const [recFora,setRecFora]=useState(()=>new Set()); // recorrentes a confirmar: adiado / desmarcados
   const [diaHoje,setDiaHoje]=useState(hojeLocal);
   const [estadoSync,setEstadoSync]=useState("");
@@ -6777,6 +6819,7 @@ function AppInner(){
       {tab===7&&<SplitwiseTab currency={currency} userEmail={session?.user?.email} userId={session?.user?.id}/>}
       {tab===8&&<RelatoriosTab data={data} currency={currency}/>}
       {tab===9&&<PrevisaoTab key={profileId} data={data} setData={setData} currency={currency} profileId={profileId} projSal={projSal} setProjSal={setProjSal} allData={allData} cambio={cambio}/>}
+      {conferindo&&banco.r?.bancos&&<ConferirContaModal r={banco.r} perfil={allData.br} editar={fn=>editarTudo(all=>({...all,br:fn(all.br)}))} onClose={()=>setConferindo(false)}/>}
       {ajuda&&<AjudaModal tab={tab} onClose={()=>setAjuda(false)} onIr={i=>{setAjuda(false);setTab(i);window.scrollTo(0,0);}}/>}
       {modalPush&&<Modal title="🔔 Notificações" onClose={()=>setModalPush(false)}>
         <p style={{fontSize:12,color:D.text2,marginTop:0,lineHeight:1.6}}>Receba um aviso na manhã do dia em que houver <b>provento a receber</b> ou <b>conta recorrente</b>. Ative em cada aparelho que quiser avisar.</p>
