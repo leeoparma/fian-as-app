@@ -1,5 +1,5 @@
 import {conciliar,itensDoBanco} from "./extrato.mjs";
-import {saldoBanco} from "./calc.mjs";
+import {saldoBanco,CAT_INTERNAS} from "./calc.mjs";
 // Compara a renda fixa do app com a do banco (Pluggy). Só leitura, nada é gravado.
 const dias=(a,b)=>Math.abs(Date.UTC(+a.slice(0,4),a.slice(5,7)-1,+a.slice(8,10))-Date.UTC(+b.slice(0,4),b.slice(5,7)-1,+b.slice(8,10)))/864e5;
 const c2=v=>Math.round(v*100)/100,ehNum=Number.isFinite,data=s=>/^\d{4}-\d{2}-\d{2}/.test(s||"");
@@ -214,15 +214,19 @@ function txsDoPar(m,livres){
   const g=t.transfId?[...livres.values()].filter(x=>x.transfId===t.transfId&&x.tipo===t.tipo&&x.data===t.data):[t];
   return g.length>1&&cts(m.valor)===g.reduce((a,x)=>a+cts(x.valor),0)?g:[t];
 }
+// Conta recém-criada no app: sem lançamentos, ou só com movimentos internos
+// que o próprio app cria (ponta de transferência, compra de CDB ou ação), e sem saldo inicial.
+const contaNova=(conta,txs)=>!conta.saldoAuto&&(!txs.length||(!conta.saldoInicial&&txs.every(t=>t.transfId||CAT_INTERNAS.includes(t.categoria))));
 // Lançamentos da conta corrente que faltam no app. null = não dá para saber.
 // Saldo comparado no MESMO DIA: o que você lançou depois do último dia que o banco mandou fica de fora.
 // `avisar` só se importar APROXIMA do saldo do banco. Caso real (01/01/2027): 11 linhas sem par, mas a
 // conta já estava a centavos do banco; importar levaria de 3,84 para -2.510,93.
 // Nada antes do 1º lançamento da conta no app: o saldo inicial já contém esse passado.
+// Exceção: conta nova traz 60 dias, e fecharSaldo() calcula o saldo inicial.
 export function lancamentosDoBanco(bancos,conta,perfil,hoje=null){
   const c=contaCorrente(bancos);if(!conta||!c)return null;
-  const txs=doApp(perfil,conta),fora=new Set(perfil.bancoLancFora||[]);if(!txs.length)return null;
-  const ini=[txs.map(t=>t.data).sort()[0],hoje?menosDias(hoje,60):""].sort()[1];
+  const txs=doApp(perfil,conta),fora=new Set(perfil.bancoLancFora||[]),nova=contaNova(conta,txs),corte=hoje?menosDias(hoje,60):"";
+  const ini=nova?corte||c.desde||"":[conta.saldoAuto||txs.map(t=>t.data).sort()[0],corte].sort()[1];
   const todos=c.lancamentos,prontos=todos.filter(l=>!l.pendente),ultima=ultimaDe(prontos);
   const itens=itensDoBanco(prontos).filter(i=>i.data>=ini&&!fora.has(i.fitid)).sort((a,b)=>a.data<b.data?1:a.data>b.data?-1:0);
   const r=conciliar(itens,perfil.transacoes||[],conta.id),tem=i=>i.nivel==="certa"||i.nivel==="provavel",novos=r.filter(i=>!tem(i));
@@ -230,7 +234,9 @@ export function lancamentosDoBanco(bancos,conta,perfil,hoje=null){
   const atualizado=bancos.find(b=>b.contas.includes(c))?.atualizado||null,diaSaldo=ultima&&diaDoSaldo(cts(c.saldo),cts(saldoBanco(conta,txs)),[...livres.values()],ultima,atualizado);
   const depois=ultima?somaS([...livres.values()].filter(t=>t.data>diaSaldo)):0;
   const saldoApp=(cts(saldoBanco(conta,txs))-depois)/100,dif=cts(c.saldo)-cts(saldoApp);
-  return{itens,novos,saldoBanco:c.saldo,saldoApp,depois:depois/100,dif:dif/100,avisar:novos.length>0&&Math.abs(dif-somaS(novos))<Math.abs(dif),
+  // o saldo inicial é calculado pelo app (conta nova), e nada do app ficou sem par: não há "lançado de outro jeito"
+  const calcula=nova||(!!conta.saldoAuto&&![...livres.values()].some(t=>t.data>=ini&&t.data<=ultima));
+  return{itens,novos,saldoBanco:c.saldo,saldoApp,depois:depois/100,dif:dif/100,nova,calcula,inicio:ini,avisar:novos.length>0&&(calcula||Math.abs(dif-somaS(novos))<Math.abs(dif)),
     // para a tela explicar "está faltando o dia X": até onde o banco mandou e o que ele ainda processa
     ultima,diaSaldo,atualizado,
     processando:todos.filter(l=>l.pendente&&(!hoje||l.data<=hoje)).sort((a,b)=>a.data<b.data?1:-1)};
@@ -240,7 +246,7 @@ export function lancamentosDoBanco(bancos,conta,perfil,hoje=null){
 export function conferirConta(bancos,conta,perfil){
   const c=contaCorrente(bancos);if(!conta||!c)return null;
   const txs=doApp(perfil,conta),prontos=c.lancamentos.filter(l=>!l.pendente),ultima=ultimaDe(prontos);if(!txs.length||!ultima)return null;
-  const ini=[txs.map(t=>t.data).sort()[0],c.desde||prontos.map(l=>l.data).sort()[0]].sort()[1];
+  const ini=[conta.saldoAuto||txs.map(t=>t.data).sort()[0],c.desde||prontos.map(l=>l.data).sort()[0]].sort()[1];
   const livres=new Map(txs.map(t=>[t.id,t])),centavos=[],outraData=[];let iguais=0;
   const par=(b,l)=>{l.forEach(t=>livres.delete(t.id));const d=sinal(b)-somaS(l);if(d)centavos.push({banco:b,app:l[0],varios:l.length>1,delta:d/100});else iguais++;};
   const resto=[];
@@ -256,4 +262,16 @@ export function conferirConta(bancos,conta,perfil){
   const delta=centavos.reduce((a,x)=>a+cts(x.delta),0);
   return{inicio:ini,ultima,diaSaldo,adiantados,saldoBanco:c.saldo,saldoApp:saldoApp/100,dif:dif/100,iguais,centavos,outraData,soBanco,soApp,depois,antes:antes.length,
     somas:{centavos:delta/100,soBanco:somaS(soBanco)/100,soApp:-somaS(soApp)/100,inicio:(dif-delta-somaS(soBanco)+somaS(soApp))/100}};
+}
+// Conta nova: saldo inicial = saldo do banco menos os lançamentos. `saldoAuto` (dia em que a conta começa) marca
+// que foi o app quem calculou. Depois disso só recalcula se CADA lançamento tiver par dos dois lados; do contrário a
+// diferença fica à vista, porque um saldo inicial que sempre fecha esconderia lançamento errado.
+// Recalcular é preciso: o saldo que o banco manda pode já contar dias que a lista dele ainda não trouxe.
+export function fecharSaldo(bancos,perfil,contaId,inicio=null){
+  const conta=(perfil.bancos||[]).find(b=>b.id===contaId),c=contaCorrente(bancos);
+  if(!conta||!c||!(conta.saldoAuto||inicio))return perfil;
+  const primeira=!conta.saldoAuto,marcada={...conta,saldoAuto:conta.saldoAuto||inicio},x=conferirConta(bancos,marcada,perfil),fora=perfil.bancoLancFora||[];
+  if(!primeira&&(!x||x.soApp.length||x.centavos.length||x.soBanco.some(l=>!fora.includes(l.fitid))))return perfil;
+  const saldoInicial=(cts(+conta.saldoInicial||0)+(x?cts(x.dif):cts(c.saldo)-cts(saldoBanco(conta,perfil.transacoes))))/100;
+  return{...perfil,bancos:perfil.bancos.map(b=>b.id===contaId?{...marcada,saldoInicial}:b)};
 }

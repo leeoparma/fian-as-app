@@ -1,8 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {recorte,codigoConexao,ligarConexao,compararRF,naDataDoBanco,campos,dadosDoBanco,correcaoDoBanco,nomeDoBanco,planoBanco,analisarBanco,montarAjustes,aplicarAjustes,lancamentosDoBanco,conferirConta,semelhanca,taxaBanco,taxaApp} from "../src/banco.mjs";
+import {fecharSaldo,recorte,codigoConexao,ligarConexao,compararRF,naDataDoBanco,campos,dadosDoBanco,correcaoDoBanco,nomeDoBanco,planoBanco,analisarBanco,montarAjustes,aplicarAjustes,lancamentosDoBanco,conferirConta,semelhanca,taxaBanco,taxaApp} from "../src/banco.mjs";
 import {responder,diaBR} from "../api/bancos.mjs";
-import {categoriaInvestimento,categorizarItens,conciliar} from "../src/extrato.mjs";
+import {categoriaInvestimento,categorizarItens,conciliar,aplicarImportacao} from "../src/extrato.mjs";
+import {saldoBanco,CAT_INTERNAS} from "../src/calc.mjs";
 const IT="item-aaaa-1111",ENV={BANCOS_USER_ID:"leo",PLUGGY_CLIENT_ID:"cid",PLUGGY_CLIENT_SECRET:"SEGREDO",PLUGGY_ITEMS:IT};
 const R=(st,j)=>({ok:st<400,status:st,json:async()=>j});
 function falso({user="leo",auth=200,inv=[],quebra=null}={}){
@@ -270,7 +271,6 @@ test("lancamentosDoBanco: na dúvida devolve null", ()=>{
   assert.equal(lancamentosDoBanco(b([contaPl(1,l)]),null,p),null);
   assert.equal(lancamentosDoBanco(b([contaPl(1,null)]),c6,p),null);
   assert.equal(lancamentosDoBanco(b([contaPl(1,l),contaPl(2,l)]),c6,p),null);
-  assert.equal(lancamentosDoBanco(b([contaPl(1,l)]),c6,{transacoes:[]}),null);
   assert.equal(lancamentosDoBanco(b([contaPl(1,l)],{ok:false}),c6,p),null);
   assert.ok(lancamentosDoBanco(b([contaPl(1,l),contaPl(2,l,{subtipo:"SAVINGS_ACCOUNT"}),contaPl(3,l,{tipo:"CREDIT"})]),c6,p));
 });
@@ -412,4 +412,64 @@ test("api/bancos: chave colada no lugar do código não é consultada nem devolv
 test("api/bancos: ação vem com código, quantidade e preço; CDB continua igual", async()=>{
   const[,c]=await chama({},falso({inv:[{id:"1",name:"BBAS3",type:"EQUITY",code:"BBAS3",quantity:385,value:18.38,amount:7076.3,balance:7076.3}]}));
   const x=c.bancos[0].investimentos[0];assert.deepEqual([x.codigo,x.quantidade,x.unitario,x.bruto],["BBAS3",385,18.38,7076.3]);
+});
+
+// ── Conta nova no app (01/01/2027) ──
+const bra=k=>({id:"bra",nome:"Bradesco",saldoInicial:0,...k}),HJ="2027-01-01",ligBra=(saldo,l,k)=>[bancoOk([],{contas:[contaPl(saldo,l,{desde:"2026-01-01"})],...k})];
+const importa=(perfil,conta,itens)=>{let n=0;return aplicarImportacao({br:perfil},"br",conta,itens.map(i=>({categoria:"Outros",...i})),{uid:()=>"n"+Math.random().toString(36).slice(2)+(++n)}).all.br;};
+const salB=(p,id="bra")=>Math.round(saldoBanco(p.bancos.find(b=>b.id===id),p.transacoes)*100)/100;
+test("conta nova: traz 60 dias e o saldo inicial calculado fecha com o banco", ()=>{
+  const b=ligBra(500.1,[L("v","2026-09-01",77),L("1","2026-12-01",100.07),L("2","2026-12-28",30,"receita")]),p={bancos:[bra({saldoInicial:999})],transacoes:[]};
+  const r=lancamentosDoBanco(b,p.bancos[0],p,HJ);
+  assert.deepEqual([r.nova,r.calcula,r.avisar,r.inicio,r.novos.map(i=>i.fitid)],[true,true,true,"2026-11-02",["pl_2","pl_1"]]);
+  const q=fecharSaldo(b,importa(p,"bra",r.novos),"bra",r.inicio);
+  assert.deepEqual([q.bancos[0].saldoInicial,q.bancos[0].saldoAuto,salB(q)],[570.17,"2026-11-02",500.1]);
+  const d=lancamentosDoBanco(b,q.bancos[0],q,HJ);assert.deepEqual([d.nova,d.novos.length,d.dif,d.avisar],[false,0,0,false]);
+  const c=conferirConta(b,q.bancos[0],q);assert.deepEqual([c.dif,c.iguais,c.soBanco.length,c.soApp.length],[0,2,0,0]);
+});
+test("conta nova sem movimento no banco: usa o saldo do banco", ()=>{
+  const p={bancos:[bra()],transacoes:[]};
+  for(const l of [[],[L("v","2026-03-01",5)]]){const b=ligBra(42.5,l),r=lancamentosDoBanco(b,p.bancos[0],p,HJ);assert.deepEqual([r.nova,r.novos.length,r.avisar,r.dif],[true,0,false,42.5]);assert.equal(fecharSaldo(b,p,"bra",r.inicio).bancos[0].saldoInicial,42.5);}
+  // depois de usar o saldo ela deixa de ser nova, e o que chega entra a partir do dia em que começou
+  const q=fecharSaldo(ligBra(42.5,[]),p,"bra","2026-11-02"),r=lancamentosDoBanco(ligBra(30,[L("x","2026-10-20",1),L("y","2026-12-30",12.5)]),q.bancos[0],q,"2026-12-31");
+  assert.deepEqual([r.nova,r.novos.map(i=>i.fitid),r.avisar],[false,["pl_y"],true]);
+  assert.equal(fecharSaldo(ligBra(42.5,null),p,"bra",HJ),p);assert.equal(fecharSaldo(ligBra(1,[]),p,"bra"),p);
+});
+test("conta nova só com pontas de transferência que o app criou também vale; com lançamento seu, não", ()=>{
+  const ponta={id:"t",data:"2026-07-10",valor:300,tipo:"receita",bancoId:"bra",transfId:"x"},l=[L("0","2026-07-10",300,"receita"),L("a","2026-08-01",50),L("1","2026-12-20",20)],b=ligBra(1230,l);
+  const p={bancos:[bra()],transacoes:[ponta]},r=lancamentosDoBanco(b,bra(),p,HJ);assert.deepEqual([r.nova,r.novos.map(i=>i.fitid)],[true,["pl_1"]]);
+  const q=fecharSaldo(b,importa(p,"bra",r.novos),"bra",r.inicio);assert.deepEqual([salB(q),q.bancos[0].saldoInicial],[1230,950]);
+  assert.equal(lancamentosDoBanco(b,q.bancos[0],q,HJ).novos.length,0);const c=conferirConta(b,q.bancos[0],q);assert.deepEqual([c.dif,c.inicio,c.soBanco.length],[0,"2026-11-02",0]); // agosto é de antes da conta começar
+  assert.equal(lancamentosDoBanco(b,bra(),{transacoes:[{...ponta,transfId:undefined}]},HJ).nova,false);
+  assert.equal(lancamentosDoBanco(b,bra(),{transacoes:[{...ponta,transfId:undefined,categoria:"Transferência"}]},HJ).nova,true); // feita na aba Bancos
+  assert.equal(lancamentosDoBanco(b,bra(),{transacoes:[{...ponta,transfId:undefined,tipo:"despesa",categoria:"Aplicação"}]},HJ).nova,true);
+  assert.equal(lancamentosDoBanco(b,bra({saldoInicial:10}),p,HJ).nova,false);
+});
+test("conta nova: saldo mais novo que a lista se acerta quando os dias que faltavam chegam", ()=>{
+  const l=[L("1","2026-12-20",10)],p={bancos:[bra()],transacoes:[]},b1=ligBra(60.07,l); // 60,07 já conta os 154 de 30/12
+  const q=fecharSaldo(b1,importa(p,"bra",lancamentosDoBanco(b1,bra(),p,HJ).novos),"bra","2026-11-02");assert.equal(q.bancos[0].saldoInicial,70.07);
+  const b2=ligBra(60.07,[...l,L("2","2026-12-30",154)]),r=lancamentosDoBanco(b2,q.bancos[0],q,"2027-01-02");
+  assert.deepEqual([r.calcula,r.avisar,r.novos.length],[true,true,1]); // pela regra antiga diria "não importe"
+  const z=fecharSaldo(b2,importa(q,"bra",r.novos),"bra");assert.deepEqual([z.bancos[0].saldoInicial,salB(z)],[224.07,60.07]);
+});
+test("conta nova: recalcular nunca esconde lançamento errado", ()=>{
+  const l=[L("1","2026-12-10",10),L("2","2026-12-20",25)],b=ligBra(100,l),conta=bra({saldoInicial:135,saldoAuto:"2026-11-02"}),t=(id,d,v)=>({id,data:d,valor:v,tipo:"despesa",descricao:id,bancoId:"bra"}),ok=[t("a","2026-12-10",10),t("b","2026-12-20",25)];
+  const f=(txs,k)=>fecharSaldo(ligBra(90,l),{bancos:[conta],transacoes:txs,...k},"bra").bancos[0].saldoInicial;
+  assert.equal(f(ok),125);                                  // tudo tem par: pode
+  assert.equal(f([...ok,t("dup","2026-12-15",7)]),135);     // sobra no app
+  assert.equal(f([ok[0]]),135);assert.equal(f([ok[0]],{bancoLancFora:["pl_2"]}),100); // sobra no banco; recusado por você, não conta
+  assert.equal(f([ok[0],t("b","2026-12-20",25.5)]),135);    // valor diferente
+  const r=lancamentosDoBanco(ligBra(100,[...l,L("3","2026-12-28",50)]),conta,{transacoes:[...ok,t("dup","2026-12-15",50)]},HJ);assert.deepEqual([r.calcula,r.avisar],[false,false]);
+  const sem=bra({saldoInicial:135}),p={bancos:[sem],transacoes:ok};assert.equal(fecharSaldo(b,p,"bra"),p); // conta comum nunca é mexida
+});
+test("transferência entre dois bancos conectados: não repete e não vira renda nem gasto", ()=>{
+  const ca=ligBra(900,[L("s","2026-12-10",100,"despesa","Pix Leo")]),cb=ligBra(100,[L("e","2026-12-10",100,"receita","Pix Leo")]),base=()=>({bancos:[{id:"c6",nome:"C6",saldoInicial:0},bra()],transacoes:[]});
+  const lan=(b,id,p)=>lancamentosDoBanco(b,p.bancos.find(x=>x.id===id),p,HJ);
+  // 1) marcou "foi para Bradesco" no C6: cria as duas pontas; o Bradesco reconhece a dele
+  let p=base(),r=lan(ca,"c6",p);p=fecharSaldo(ca,importa(p,"c6",r.novos.map(i=>({...i,mov:{alvo:"b:bra"}}))),"c6",r.inicio);
+  assert.equal(p.transacoes.length,2);r=lan(cb,"bra",p);assert.deepEqual([r.nova,r.novos.length],[true,0]);
+  p=fecharSaldo(cb,p,"bra",r.inicio);assert.deepEqual([salB(p,"c6"),salB(p),p.transacoes.length],[900,100,2]);
+  // 2) importou os dois lados sem ligar: cada conta certa, categoria interna nos dois
+  p=base();for(const [b,id] of [[ca,"c6"],[cb,"bra"]]){r=lan(b,id,p);p=fecharSaldo(b,importa(p,id,categorizarItens(r.novos.map(i=>({...i,proprio:true})),{transacoes:[],catD:["Outros"],catR:["Outros"]})),id,r.inicio);}
+  assert.deepEqual([salB(p,"c6"),salB(p),p.transacoes.length,p.transacoes.every(t=>CAT_INTERNAS.includes(t.categoria))],[900,100,2,true]);
 });
