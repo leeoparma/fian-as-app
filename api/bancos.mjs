@@ -18,7 +18,9 @@ function lancamento(x,dono){
   // pendente = o banco ainda processa, ou é agendado: a tela mostra, mas não importa
   return{id:x.id,data,desc,valor:Math.abs(valor),tipo,...(x.status==="PENDING"?{pendente:true}:{}),...(pessoa&&dono&&chaveNome(pessoa)===chaveNome(dono)?{proprio:true}:{})};
 }
-export async function responder({metodo,autorizacao,env,buscar=fetch,agora=Date.now()}){
+// O código de uma conexão não abre nada sozinho: a Pluggy só responde com a chave, que fica aqui no servidor.
+const codigos=t=>String(t||"").split(/[\s,;]+/).filter(x=>/^[\w-]{8,64}$/.test(x));
+export async function responder({metodo,autorizacao,env,conexoes="",buscar=fetch,agora=Date.now()}){
   if(metodo!=="GET")return[405,{erro:"metodo"}];
   if(!/^Bearer \S+$/.test(autorizacao||""))return[401,{erro:"login"}];
   let u;
@@ -29,14 +31,16 @@ export async function responder({metodo,autorizacao,env,buscar=fetch,agora=Date.
   const dono=(env.BANCOS_USER_ID||"").trim();
   if(!dono)return[503,{erro:"configurar",falta:["BANCOS_USER_ID"]}];   // sem dono definido, ninguém entra
   if(id!==dono)return[403,{erro:"sem_acesso"}];
-  const itens=(env.PLUGGY_ITEMS||"").split(/[\s,;]+/).filter(x=>/^[\w-]{8,64}$/.test(x)).slice(0,5);
+  // as do Vercel primeiro, depois as coladas no app. Chave colada no lugar do código é ignorada, nunca consultada.
+  const fixas=codigos(env.PLUGGY_ITEMS),chaves=[env.PLUGGY_CLIENT_ID,env.PLUGGY_CLIENT_SECRET].map(x=>(x||"").trim());
+  const itens=[...new Set([...fixas,...codigos(conexoes)])].filter(x=>!chaves.includes(x)).slice(0,5);
   const falta=[!env.PLUGGY_CLIENT_ID&&"PLUGGY_CLIENT_ID",!env.PLUGGY_CLIENT_SECRET&&"PLUGGY_CLIENT_SECRET",!itens.length&&"PLUGGY_ITEMS"].filter(Boolean);
   if(falta.length)return[503,{erro:"configurar",falta}];
   try{
     const a=await buscar(`${API}/auth`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({clientId:env.PLUGGY_CLIENT_ID.trim(),clientSecret:env.PLUGGY_CLIENT_SECRET.trim()})});
     if(!a.ok)return[502,{erro:a.status>=500?"pluggy_fora_do_ar":"chave_recusada"}];
     const chave=(await a.json()).apiKey;
-    const pega=async cam=>{const r=await buscar(API+cam,{headers:{"X-API-KEY":chave}});if(!r.ok)throw new Error("pluggy "+r.status);return r.json();};
+    const pega=async cam=>{const r=await buscar(API+cam,{headers:{"X-API-KEY":chave}});if(!r.ok)throw Object.assign(new Error("pluggy"),{status:r.status});return r.json();};
     const todas=async cam=>{const out=[];for(let p=1;p<=20;p++){const r=await pega(`${cam}&page=${p}&pageSize=100`);out.push(...(r.results||[]));if(p>=(r.totalPages||1))break;}return out;};
     // /transactions saiu do ar em 31/12/2026; a v2 pagina por cursor. Falhou → null: "não sei", diferente de "nada".
     const desde=new Date(agora-DIAS_LANC*864e5).toISOString().slice(0,10);
@@ -50,18 +54,19 @@ export async function responder({metodo,autorizacao,env,buscar=fetch,agora=Date.
     const bancos=await Promise.all(itens.map(async it=>{
       try{
         const q=encodeURIComponent(it),[i,contas,inv]=await Promise.all([pega(`/items/${q}`),todas(`/accounts?itemId=${q}`),todas(`/investments?itemId=${q}`)]);
-        return{ok:i.status!=="LOGIN_ERROR",nome:i.connector?.name||"Banco",atualizado:i.lastUpdatedAt||null,
+        return{id:it,fixa:fixas.includes(it),ok:i.status!=="LOGIN_ERROR",...(i.status==="LOGIN_ERROR"?{motivo:"autorizar"}:{}),nome:i.connector?.name||"Banco",atualizado:i.lastUpdatedAt||null,
           contas:await Promise.all(contas.map(async c=>({nome:c.name||"Conta",tipo:c.type||null,subtipo:c.subtype||null,saldo:num(c.balance),lancamentos:c.type==="BANK"?await lancs(c.id,c.owner):null,desde}))),
           // só o necessário: CPF, titular e número de conta ficam de fora de propósito
           investimentos:inv.filter(x=>x.status!=="TOTAL_WITHDRAWAL").map(x=>({id:x.id,nome:x.name||"Investimento",tipo:x.type||null,subtipo:x.subtype||null,bruto:num(x.amount),liquido:num(x.balance),aplicado:num(x.amountOriginal),
-            inicio:dia(x.issueDate),vencimento:dia(x.dueDate),taxa:num(x.rate),indice:x.rateType||null,fixa:num(x.fixedAnnualRate)}))};
-      }catch{return{ok:false,nome:"Banco",atualizado:null,contas:[],investimentos:[]};}
+            inicio:dia(x.issueDate),vencimento:dia(x.dueDate),taxa:num(x.rate),indice:x.rateType||null,fixa:num(x.fixedAnnualRate),
+            ...(x.type&&x.type!=="FIXED_INCOME"?{codigo:x.code||null,quantidade:num(x.quantity),unitario:num(x.value)}:{})}))};
+      }catch(e){return{id:it,fixa:fixas.includes(it),ok:false,motivo:[400,403,404].includes(e?.status)?"nao_encontrado":"falhou",nome:"Banco",atualizado:null,contas:[],investimentos:[]};}
     }));
     return[200,{bancos}];
   }catch{return[502,{erro:"pluggy_fora_do_ar"}];}
 }
 export default async function handler(req,res){
-  const[st,corpo]=await responder({metodo:req.method,autorizacao:req.headers.authorization,env:process.env});
+  const[st,corpo]=await responder({metodo:req.method,autorizacao:req.headers.authorization,conexoes:req.headers["x-conexoes"],env:process.env});
   res.setHeader("Cache-Control","no-store");
   res.status(st).json(corpo);
 }

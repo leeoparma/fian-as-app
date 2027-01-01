@@ -41,6 +41,10 @@ export function campos(app,b){
 // "CDB Banco BV" nunca é um CDB do C6, mesmo com valor e data iguais. Só vale se os dois nomes dizem o banco.
 const nomeBanco=n=>/\bbanco\s+(\S+)/i.exec(n||"")?.[1].toLowerCase();
 const outroBanco=(a,b)=>{const x=nomeBanco(a.descricao),y=nomeBanco(b.nome);return!!x&&!!y&&x!==y;};
+// As duas contas são conhecidas e diferentes: C6 e XP podem ter CDBs parecidos.
+const outraConta=(a,b)=>!!a.bancoId&&!!b.contaId&&a.bancoId!==b.contaId,mesmaConta=(a,b)=>!!b.contaId&&a.bancoId===b.contaId?1:0;
+// Aí só casa se TUDO bater, com o valor aplicado junto (conta escolhida errada no cadastro).
+const tudoIgual=(a,b)=>{const c=campos(a,b);return c.some(x=>x.campo==="valor aplicado")&&c.every(x=>x.ok);};
 // Parece o mesmo, com algum campo diferente: precisa do valor aplicado mais um, ou data e taxa.
 function pareceMesmo(a,b){
   const c=campos(a,b),ok=n=>c.some(x=>x.campo===n&&x.ok),n=c.filter(x=>x.ok).length;
@@ -51,13 +55,13 @@ export function compararRF(ativos,investimentos){
   // tipo ausente entra: melhor mostrar a mais do que sumir com um CDB em silêncio
   const banco=(investimentos||[]).filter(x=>(x.tipo==="FIXED_INCOME"||!x.tipo)&&(ehNum(x.bruto)||ehNum(x.liquido))&&!((x.bruto||0)===0&&(x.liquido||0)===0));
   const vBanco=x=>ehNum(x.bruto)?x.bruto:x.liquido,op=[];
-  (ativos||[]).forEach((a,i)=>banco.forEach((b,j)=>{const s=semelhanca(a,b);if(s!==null&&s>=MINIMO)op.push({i,j,s,d:Math.abs(a.valor-vBanco(b))});}));
-  op.sort((x,y)=>y.s-x.s||x.d-y.d);
+  (ativos||[]).forEach((a,i)=>banco.forEach((b,j)=>{const s=semelhanca(a,b);if(s!==null&&s>=MINIMO&&(!outraConta(a,b)||tudoIgual(a,b)))op.push({i,j,s,m:mesmaConta(a,b),d:Math.abs(a.valor-vBanco(b))});}));
+  op.sort((x,y)=>y.s-x.s||y.m-x.m||x.d-y.d);
   const ua=new Set(),ub=new Set(),pares=[];
   for(const o of op){if(ua.has(o.i)||ub.has(o.j))continue;ua.add(o.i);ub.add(o.j);const a=ativos[o.i],b=banco[o.j];pares.push({app:a,banco:b,dif:c2(vBanco(b)-a.valor),semBruto:!ehNum(b.bruto)});}
   const op2=[];
-  (ativos||[]).forEach((a,i)=>{if(!ua.has(i))banco.forEach((b,j)=>{if(ub.has(j)||outroBanco(a,b))return;const n=pareceMesmo(a,b);if(n)op2.push({i,j,n,d:Math.abs(a.valor-vBanco(b))});});});
-  op2.sort((x,y)=>y.n-x.n||x.d-y.d);
+  (ativos||[]).forEach((a,i)=>{if(!ua.has(i))banco.forEach((b,j)=>{if(ub.has(j)||outroBanco(a,b)||outraConta(a,b))return;const n=pareceMesmo(a,b);if(n)op2.push({i,j,n,m:mesmaConta(a,b),d:Math.abs(a.valor-vBanco(b))});});});
+  op2.sort((x,y)=>y.n-x.n||y.m-x.m||x.d-y.d);
   for(const o of op2){if(ua.has(o.i)||ub.has(o.j))continue;ua.add(o.i);ub.add(o.j);const a=ativos[o.i],b=banco[o.j];pares.push({app:a,banco:b,dif:c2(vBanco(b)-a.valor),semBruto:!ehNum(b.bruto)});}
   // O dado do banco costuma ser da véspera (às vezes de sexta): até ~2 dias de juros não é erro.
   for(const p of pares){p.difere=campos(p.app,p.banco).filter(x=>!x.ok);p.normal=Math.abs(p.dif)<=Math.max(1,vBanco(p.banco)*0.0012);}
@@ -113,19 +117,24 @@ export function naDataDoBanco(cmp,valorEm,hoje,voltar=10){
 const gemeo=(a,b)=>ehNum(a.aplicado)&&b.aplicado>0&&Math.abs(a.aplicado-b.aplicado)/b.aplicado<=0.01&&data(a.data)&&data(b.inicio)&&dias(a.data,b.inicio)<=31&&taxaApp(a).ind===taxaBanco(b)?.ind;
 // O que falta para o app ficar igual ao banco. Banco respondeu pela metade → nada é sugerido.
 // Ativo que só está no app e não é repetido (outro banco, resgatado) nunca entra na lista.
-export function planoBanco(cmp,{contaId=null,incompleto=false,fora=[]}={}){
+// Com mais de um banco: `contaDe(b)` = conta do app daquela conexão; `pula(b)` = conexão da qual nada se sugere.
+export function planoBanco(cmp,{contaId=null,incompleto=false,fora=[],contaDe=()=>contaId,pula=()=>false}={}){
   if(incompleto)return[];
-  const itens=[],usados=new Set(),livre=a=>!usados.has(a.id)&&(!a.bancoId||!contaId||a.bancoId===contaId);
-  for(const p of cmp.pares)if(p.difere.length&&dadosDoBanco(p.banco))itens.push({tipo:"corrigir",id:`c_${p.app.id}`,app:p.app,banco:p.banco,difere:p.difere});
+  const itens=[],usados=new Set(),livre=(a,b)=>!usados.has(a.id)&&(!a.bancoId||!contaDe(b)||a.bancoId===contaDe(b)),de=b=>({conexao:b.conexao,contaId:contaDe(b)});
+  for(const p of cmp.pares)if(!pula(p.banco)&&p.difere.length&&dadosDoBanco(p.banco))itens.push({...de(p.banco),tipo:"corrigir",id:`c_${p.app.id}`,app:p.app,banco:p.banco,difere:p.difere});
   for(const b of cmp.soBanco){
-    if(!dadosDoBanco(b))continue;
-    const a=cmp.soApp.find(x=>livre(x)&&!outroBanco(x,b)&&gemeo(x,b));
-    if(a){usados.add(a.id);itens.push({tipo:"corrigir",id:`c_${a.id}`,app:a,banco:b,difere:campos(a,b).filter(c=>c.app!==c.banco)});}
-    else if(!fora.includes(b.id))itens.push({tipo:"adicionar",id:`a_${b.id}`,banco:b});
+    if(pula(b)||!dadosDoBanco(b))continue;
+    const a=cmp.soApp.find(x=>livre(x,b)&&!outroBanco(x,b)&&gemeo(x,b));
+    if(a){usados.add(a.id);itens.push({...de(b),tipo:"corrigir",id:`c_${a.id}`,app:a,banco:b,difere:campos(a,b).filter(c=>c.app!==c.banco)});}
+    else if(!fora.includes(b.id)){
+      // quase igual a um que está em OUTRA conta do app: pode ser o mesmo cadastrado na conta errada. A tela avisa e não marca.
+      const parecido=cmp.soApp.find(x=>!usados.has(x.id)&&!livre(x,b)&&!outroBanco(x,b)&&gemeo(x,b));
+      itens.push({...de(b),tipo:"adicionar",id:`a_${b.id}`,banco:b,...(parecido?{parecido}:{})});
+    }
   }
   for(const a of cmp.soApp){
-    const p=livre(a)&&cmp.pares.find(x=>!outroBanco(a,x.banco)&&gemeo(a,x.banco));
-    if(p)itens.push({tipo:"tirar",id:`t_${a.id}`,app:a,fica:p.app});
+    const p=cmp.pares.find(x=>!pula(x.banco)&&livre(a,x.banco)&&!outroBanco(a,x.banco)&&gemeo(a,x.banco));
+    if(p)itens.push({...de(p.banco),tipo:"tirar",id:`t_${a.id}`,app:a,fica:p.app});
   }
   return itens;
 }
@@ -141,8 +150,8 @@ export function montarAjustes(itens,d,{contaId=null,debitar=false,novoId,valorDe
   for(const x of itens){
     if(x.tipo==="corrigir"){const a=acha(x.app.id),c=correcaoDoBanco(x.banco,x.difere);if(a&&c)muda.set(a.id,conta({...a,...c},x.banco));}
     else if(x.tipo==="adicionar"){
-      const i=conta({id:novoId(),tipo:"Renda Fixa",ticker:"",quantidade:1,precoMedio:0,...dadosDoBanco(x.banco),descricao:nomeDoBanco(x.banco),bancoId:contaId},x.banco);
-      if(debitar&&contaId){i.aplicacaoTxId=novoId();tx.push({id:i.aplicacaoTxId,tipo:"despesa",descricao:`Aplicação: ${i.descricao}`,valor:i.valorInvestido,categoria:"Aplicação",data:i.data,bancoId:contaId});}
+      const cId=x.contaId!==undefined?x.contaId:contaId,i=conta({id:novoId(),tipo:"Renda Fixa",ticker:"",quantidade:1,precoMedio:0,...dadosDoBanco(x.banco),descricao:nomeDoBanco(x.banco),bancoId:cId},x.banco);
+      if(debitar&&cId){i.aplicacaoTxId=novoId();tx.push({id:i.aplicacaoTxId,tipo:"despesa",descricao:`Aplicação: ${i.descricao}`,valor:i.valorInvestido,categoria:"Aplicação",data:i.data,bancoId:cId});}
       novos.push(i);
     }else{
       const a=acha(x.app.id),f=acha(x.fica.id);if(!a||!f)continue;
@@ -157,14 +166,34 @@ export function montarAjustes(itens,d,{contaId=null,debitar=false,novoId,valorDe
 
 // Tudo que a tela e o aviso precisam, numa conta só. `fora` = ids do banco que o
 // usuário resgatou ou apagou no app: o banco ainda os mostra por alguns dias.
-export function analisarBanco(bancos,ativos,{contas=[],fora=[],agora=Date.now()}={}){
-  const comErro=bancos.filter(b=>!b.ok),cmp=compararRF(ativos,bancos.flatMap(b=>b.investimentos)),votos={};
-  for(const x of cmp.pares)if(x.app.bancoId)votos[x.app.bancoId]=(votos[x.app.bancoId]||0)+1;
-  const contaId=Object.keys(votos).sort((a,b)=>votos[b]-votos[a])[0],conta=(contas||[]).find(c=>c.id===contaId)||null;
-  const datas=bancos.map(b=>Date.parse(b.atualizado||"")).filter(ehNum),velho=datas.length?Math.min(...datas):null;
-  return{cmp,comErro,conta,plano:planoBanco(cmp,{contaId:conta?.id||null,incompleto:comErro.length>0,fora}),
-    escondidos:cmp.soBanco.filter(b=>fora.includes(b.id)),
-    paradoDesde:velho!==null&&agora-velho>5*864e5?new Date(velho).toISOString():null};
+// `vinculos` (perfil.bancoConexoes) = [{id da conexão, bancoId da conta do app}]. Sem vínculo, a conta é
+// descoberta pelos CDBs que casaram; cada conta do app fica com UMA conexão só.
+export function analisarBanco(bancos,ativos,{contas=[],fora=[],vinculos=[],agora=Date.now()}={}){
+  const ids=bancos.map((b,i)=>b.id||`c${i}`),existe=id=>(contas||[]).some(c=>c.id===id),contaDe=new Map(),pega=(cx,c)=>{if(!contaDe.has(cx)&&existe(c)&&![...contaDe.values()].includes(c))contaDe.set(cx,c);};
+  for(const v of vinculos||[])if(ids.includes(v.id))pega(v.id,v.bancoId);
+  const ligadas=new Set(contaDe.keys()),compara=()=>compararRF(ativos,bancos.flatMap((b,i)=>b.investimentos.map(x=>({...x,conexao:ids[i],contaId:contaDe.get(ids[i])}))));
+  let cmp=compara();const votos=new Map();
+  for(const x of cmp.pares)if(x.app.bancoId){const k=JSON.stringify([x.banco.conexao,x.app.bancoId]);votos.set(k,(votos.get(k)||0)+1);}
+  for(const[k]of[...votos].sort((a,b)=>b[1]-a[1]))pega(...JSON.parse(k));
+  if(bancos.length>1)cmp=compara();
+  const conexoes=bancos.map((b,i)=>{const t=Date.parse(b.atualizado||"");return{id:ids[i],banco:b,conta:(contas||[]).find(c=>c.id===contaDe.get(ids[i]))||null,ligada:ligadas.has(ids[i]),paradoDesde:ehNum(t)&&agora-t>5*864e5?new Date(t).toISOString():null};});
+  const de=b=>conexoes.find(c=>c.id===b.conexao);
+  // conexão com erro, ou sem conta quando há outras: nada é sugerido dela
+  return{cmp,conexoes,comErro:bancos.filter(b=>!b.ok),
+    plano:planoBanco(cmp,{fora,contaDe:b=>de(b).conta?.id||null,pula:b=>!de(b).banco.ok||(bancos.length>1&&!de(b).conta)}),
+    escondidos:cmp.soBanco.filter(b=>fora.includes(b.id))};
+}
+// A parte da comparação que é de uma conexão só.
+export function recorte(cmp,id){
+  const pares=cmp.pares.filter(p=>p.banco.conexao===id);
+  return{...cmp,pares,soBanco:cmp.soBanco.filter(b=>b.conexao===id),difPares:c2(pares.reduce((t,p)=>t+p.dif,0))};
+}
+// Código colado de qualquer jeito (com aspas, espaço ou texto em volta). null = não há código ali.
+export const codigoConexao=t=>/[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}/i.exec(t||"")?.[0].toLowerCase()||null;
+// Liga a conexão a uma conta do app. A conta sai da conexão que a tinha.
+export function ligarConexao(lista,id,bancoId){
+  const l=(lista||[]).map(c=>c.id!==id&&c.bancoId===bancoId?{...c,bancoId:null}:c);
+  return l.some(c=>c.id===id)?l.map(c=>c.id===id?{...c,bancoId}:c):[...l,{id,bancoId}];
 }
 
 const contaCorrente=bancos=>{const cs=bancos.flatMap(b=>b.ok?b.contas:[]).filter(c=>c.tipo==="BANK"&&c.subtipo!=="SAVINGS_ACCOUNT"&&ehNum(c.saldo));return cs.length===1&&Array.isArray(cs[0].lancamentos)?cs[0]:null;};

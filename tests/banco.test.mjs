@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {compararRF,naDataDoBanco,campos,dadosDoBanco,correcaoDoBanco,nomeDoBanco,planoBanco,analisarBanco,montarAjustes,aplicarAjustes,lancamentosDoBanco,conferirConta,semelhanca,taxaBanco,taxaApp} from "../src/banco.mjs";
+import {recorte,codigoConexao,ligarConexao,compararRF,naDataDoBanco,campos,dadosDoBanco,correcaoDoBanco,nomeDoBanco,planoBanco,analisarBanco,montarAjustes,aplicarAjustes,lancamentosDoBanco,conferirConta,semelhanca,taxaBanco,taxaApp} from "../src/banco.mjs";
 import {responder,diaBR} from "../api/bancos.mjs";
 import {categoriaInvestimento,categorizarItens,conciliar} from "../src/extrato.mjs";
 const IT="item-aaaa-1111",ENV={BANCOS_USER_ID:"leo",PLUGGY_CLIENT_ID:"cid",PLUGGY_CLIENT_SECRET:"SEGREDO",PLUGGY_ITEMS:IT};
@@ -191,7 +191,7 @@ const NOVO=()=>B("b9",5010,{nome:"CDB - BANCO C6 S.A.",aplicado:5000,inicio:"202
 test("analisarBanco: CDB novo vira sugestão, na conta onde os outros estão", ()=>{
   const op={contas:[{id:"c6",nome:"C6 Bank"},{id:"xp",nome:"XP"}],agora:AGORA};
   const a=analisarBanco([bancoOk([B7457(),NOVO()])],rfDe([novo(),bv({bancoId:"xp"})]),op);
-  assert.deepEqual([a.conta.nome,a.plano.map(x=>x.id),a.escondidos.length,a.paradoDesde],["C6 Bank",["a_b9"],0,null]);
+  assert.deepEqual([a.conexoes[0].conta.nome,a.plano.map(x=>x.id),a.escondidos.length,a.conexoes[0].paradoDesde],["C6 Bank",["a_b9"],0,null]);
   assert.deepEqual(analisarBanco([bancoOk([B7457()])],rfDe([novo()]),op).plano,[]);
 });
 test("analisarBanco: resgatado no app não volta como sugestão enquanto o banco ainda mostra", ()=>{
@@ -202,7 +202,7 @@ test("analisarBanco: um banco com erro, ou dado velho, não gera ajuste e avisa"
   const e=analisarBanco([bancoOk([NOVO()]),{ok:false,nome:"Banco",atualizado:null,contas:[],investimentos:[]}],[],{agora:AGORA});
   assert.deepEqual([e.plano,e.comErro.length],[[],1]);
   const v=analisarBanco([bancoOk([B7457()],{atualizado:"2026-12-20T00:00:00Z"})],rfDe([novo()]),{agora:AGORA});
-  assert.equal(v.paradoDesde,"2026-12-20T00:00:00.000Z");
+  assert.equal(v.conexoes[0].paradoDesde,"2026-12-20T00:00:00.000Z");
 });
 test("montarAjustes: quem calcula o valor recebe também o dado do banco", ()=>{
   const d={investimentos:[],transacoes:[]},m=montarAjustes([{tipo:"adicionar",banco:NOVO()}],d,op({valorDe:(i,b)=>b.bruto}));
@@ -213,7 +213,7 @@ test("analisarBanco: a conta é a da maioria dos CDBs; corrigir também recebe o
   const outros=["x1","x2"].map((id,k)=>invA(id,{aplicado:900+k*300,data:"2026-0"+(3+k)+"-10",vencimento:"2028-0"+(3+k)+"-10"}));
   const nos=outros.map((i,k)=>B("p"+k,i.aplicado+5,{nome:"CDB - BANCO C6 S.A.",aplicado:i.aplicado,inicio:i.data,taxa:100,fixa:0,vencimento:i.vencimento}));
   const a=analisarBanco([bancoOk([B7457(),...nos])],rfDe([novo(),...outros].map((i,k)=>k===0?{...i,bancoId:"a_xp"}:i)),{contas:[{id:"a_xp",nome:"XP"},{id:"c6",nome:"C6 Bank"}],agora:AGORA});
-  assert.equal(a.cmp.pares.length,3);assert.equal(a.conta.nome,"C6 Bank");
+  assert.equal(a.cmp.pares.length,3);assert.equal(a.conexoes[0].conta.nome,"C6 Bank");
   const d={investimentos:[velho()],transacoes:[]},m=montarAjustes(planoBanco(cmpDe(d.investimentos,[B7457()]),{contaId:"c6"}),d,op({valorDe:(i,b)=>b.bruto}));
   assert.equal(m.faz.muda[0].valorAtual,7608.87);
 });
@@ -335,4 +335,81 @@ test("saldo do banco mais novo que a lista: acha o dia em que fecha no centavo (
   assert.equal(lancamentosDoBanco(b(60.07,"2026-12-30T02:00:00Z"),c6,p(),"2027-01-01").diaSaldo,"2026-12-28");
   // já fecha no último dia da lista → fica nele
   assert.equal(lancamentosDoBanco(b(214.07),c6,p(),"2027-01-01").diaSaldo,"2026-12-28");
+});
+
+// ── Mais de um banco: C6 + XP (01/01/2027) ──
+const CT=[{id:"c6",nome:"C6 Bank"},{id:"xp",nome:"XP"}],cx=(id,inv,k)=>bancoOk(inv,{id,...k}),ana=(bs,invs,k)=>analisarBanco(bs,rfDe(invs),{contas:CT,agora:AGORA,...k});
+const BV=k=>B("bvb",7600,{nome:"CDB BANCO BV S/A",aplicado:7457,inicio:"2026-11-03",taxa:100,fixa:0,vencimento:"2027-10-12",...k});
+test("dois bancos: cada conexão acha a sua conta, e o BV da XP não se mistura com o C6", ()=>{
+  const a=ana([cx("i6",[B7457()]),cx("ix",[BV()])],[novo(),bv({bancoId:"xp"})]);
+  assert.deepEqual(a.conexoes.map(c=>[c.id,c.conta?.id,c.ligada]),[["i6","c6",false],["ix","xp",false]]);
+  assert.deepEqual([a.plano,a.cmp.soApp,a.cmp.soBanco],[[],[],[]]);
+  assert.deepEqual([recorte(a.cmp,"i6").pares.map(p=>p.app.id),recorte(a.cmp,"ix").pares.map(p=>p.app.id),recorte(a.cmp,"ix").difPares],[["novo"],["bv"],143]);
+});
+test("dois bancos: conexão sem conta não sugere nada; ligada, coloca na conta dela", ()=>{
+  const bs=[cx("i6",[B7457()]),cx("ix",[BV()])],s=ana(bs,[novo()]);
+  assert.deepEqual([s.conexoes[1].conta,s.plano],[null,[]]);
+  const a=ana(bs,[novo()],{vinculos:[{id:"ix",bancoId:"xp"}]});
+  assert.deepEqual(a.plano.map(x=>[x.id,x.contaId,x.conexao]),[["a_bvb","xp","ix"]]);assert.equal(a.conexoes[1].ligada,true);
+  const d={investimentos:[novo()],transacoes:[]},m=montarAjustes(a.plano,d,op({contaId:"c6",debitar:true}));
+  assert.deepEqual([m.faz.novos[0].bancoId,m.faz.tx[0].bancoId],["xp","xp"]);
+});
+test("dois bancos: um fora do ar não bloqueia o outro nem sugere nada dele", ()=>{
+  const ruim={id:"ix",ok:false,nome:"Banco",atualizado:"2026-12-01T00:00:00Z",contas:[],investimentos:[BV()]};
+  const a=ana([cx("i6",[B7457(),NOVO()]),ruim],[novo()],{vinculos:[{id:"ix",bancoId:"xp"}]});
+  assert.deepEqual([a.plano.map(x=>x.id),a.comErro.length,a.conexoes.map(c=>!!c.paradoDesde)],[["a_b9"],1,[false,true]]);
+});
+test("dois bancos: CDBs idênticos casam pela conta; conta errada só casa se tudo bater", ()=>{
+  const g=(id,conta)=>invA(id,{aplicado:1000,data:"2026-05-05",vencimento:"2028-05-05",bancoId:conta}),b=(id,k)=>B(id,1000,{aplicado:1000,inicio:"2026-05-05",taxa:100,fixa:0,vencimento:"2028-05-05",...k});
+  const v={vinculos:[{id:"i6",bancoId:"c6"},{id:"ix",bancoId:"xp"}]};
+  const a=ana([cx("i6",[b("p6")]),cx("ix",[b("px")])],[g("gx","xp"),g("g6","c6")],v);
+  assert.deepEqual(a.cmp.pares.map(p=>p.app.id+p.banco.id).sort(),["g6p6","gxpx"]);
+  // só na XP, cadastrado por engano no C6: é o mesmo, não sugere outro
+  assert.deepEqual(ana([cx("i6",[]),cx("ix",[b("px")])],[g("g6","c6")],v).plano,[]);
+  // com valor diferente e em outra conta: são dois, mas avisa a semelhança
+  const p=ana([cx("i6",[]),cx("ix",[b("px",{aplicado:1008})])],[g("g6","c6")],v);
+  assert.deepEqual(p.cmp.pares,[]);assert.deepEqual(p.plano.map(x=>[x.tipo,x.parecido?.id]),[["adicionar","g6"]]);
+  assert.equal(ana([cx("i6",[]),cx("ix",[b("px",{aplicado:1500})])],[g("g6","c6")],v).plano[0].parecido,undefined);
+});
+test("dois bancos: sem vínculo, a conta descoberta também desempata CDBs idênticos", ()=>{
+  const g=(id,conta)=>invA(id,{aplicado:1000,data:"2026-05-05",vencimento:"2028-05-05",bancoId:conta}),b=id=>B(id,1000,{aplicado:1000,inicio:"2026-05-05",taxa:100,fixa:0,vencimento:"2028-05-05"});
+  const n2=invA("n2",{aplicado:5000,data:"2026-12-28",vencimento:"2029-01-05",pctIndice:103});
+  const a=ana([cx("i6",[B7457(),NOVO(),b("p6")]),cx("ix",[BV(),b("px")])],[novo(),n2,bv({bancoId:"xp"}),g("gx","xp"),g("g6","c6")]);
+  assert.deepEqual([a.conexoes.map(c=>c.conta.id),a.cmp.pares.map(p=>p.app.id+p.banco.id).filter(x=>x[0]==="g").sort()],[["c6","xp"],["g6p6","gxpx"]]);
+});
+test("dois bancos: a mesma conta do app nunca fica com duas conexões; vínculo de conta apagada cai", ()=>{
+  const bs=[cx("i6",[B7457()]),cx("ix",[NOVO()])],l=[novo(),invA("n2",{aplicado:5000,data:"2026-12-28",vencimento:"2029-01-05",pctIndice:103})];
+  assert.deepEqual(ana(bs,l).conexoes.map(c=>c.conta?.id),["c6",undefined]);
+  assert.deepEqual(ana(bs,l,{vinculos:[{id:"ix",bancoId:"c6"}]}).conexoes.map(c=>c.conta?.id),[undefined,"c6"]);
+  assert.deepEqual(ana([bs[0]],l,{vinculos:[{id:"i6",bancoId:"sumiu"}]}).conexoes.map(c=>[c.conta?.id,c.ligada]),[["c6",false]]);
+  assert.deepEqual(ligarConexao([{id:"a",bancoId:"c6"}],"b","c6"),[{id:"a",bancoId:null},{id:"b",bancoId:"c6"}]);
+  assert.deepEqual(ligarConexao([{id:"a",bancoId:"c6"}],"a","xp"),[{id:"a",bancoId:"xp"}]);assert.deepEqual(ligarConexao(undefined,"a","xp"),[{id:"a",bancoId:"xp"}]);
+});
+test("dois bancos: lançamentos lidos por conexão, cada um na sua conta", ()=>{
+  const a=[bancoOk([],{contas:[contaPl(900,[L("1","2026-12-01",100)])]})],b=[bancoOk([],{contas:[contaPl(50,[L("2","2026-12-02",9)])]})];
+  const p={transacoes:[tApp("a","2026-12-01",100),tApp("z","2026-12-01",1,{bancoId:"xp"})]},xp={id:"xp",nome:"XP",saldoInicial:60};
+  assert.equal(lancamentosDoBanco(a,c6,p).dif,0);assert.deepEqual(lancamentosDoBanco(b,xp,p).novos.map(i=>i.fitid),["pl_2"]);
+});
+test("codigoConexao: acha o código no texto colado", ()=>{
+  const u="5d6b9f9a-06aa-491f-926a-15ba46c6366d";
+  for(const t of [u,` "${u}" `,`Item ID: ${u.toUpperCase()}\n`])assert.equal(codigoConexao(t),u);
+  for(const t of ["","5d6b9f9a-06aa",null,"leo@x.com"])assert.equal(codigoConexao(t),null);
+});
+test("api/bancos: conexão colada no app soma às do Vercel, sem repetir, até 5", async()=>{
+  const ids=c=>c.bancos.map(b=>[b.id,b.fixa]);
+  const[s,c]=await chama({conexoes:`item-bbbb-2222, ${IT}`});assert.equal(s,200);assert.deepEqual(ids(c),[[IT,true],["item-bbbb-2222",false]]);
+  assert.equal((await chama({conexoes:"item-0001,item-0002,item-0003,item-0004,item-0005,item-0006"}))[1].bancos.length,5);
+  const[z,d]=await chama({env:{...ENV,PLUGGY_ITEMS:""},conexoes:"item-bbbb-2222"});assert.deepEqual([z,ids(d)],[200,[["item-bbbb-2222",false]]]);
+  const b=falso({user:"estranho"});assert.equal((await chama({conexoes:"item-bbbb-2222"},b))[0],403);assert.ok(!b.log.some(u=>u.includes("pluggy")));
+});
+test("api/bancos: chave colada no lugar do código não é consultada nem devolvida; código errado diz por quê", async()=>{
+  const env={...ENV,PLUGGY_CLIENT_ID:"client-id-1",PLUGGY_CLIENT_SECRET:"segredo-longo-1"},b=falso();
+  const[,c]=await chama({env,conexoes:"segredo-longo-1,client-id-1,../../etc/pas"},b);
+  assert.deepEqual(c.bancos.map(x=>x.id),[IT]);assert.ok(!b.log.some(u=>/segredo|client-id|\.\./.test(u)));
+  const com=st=>async(u,o)=>u.includes("item-bbbb")?R(st,{}):falso()(u,o);
+  for(const [st,m] of [[404,"nao_encontrado"],[400,"nao_encontrado"],[500,"falhou"]]){const[,r]=await chama({conexoes:"item-bbbb-2222"},com(st));assert.deepEqual(r.bancos.map(x=>[x.ok,x.motivo]),[[true,undefined],[false,m]]);}
+});
+test("api/bancos: ação vem com código, quantidade e preço; CDB continua igual", async()=>{
+  const[,c]=await chama({},falso({inv:[{id:"1",name:"BBAS3",type:"EQUITY",code:"BBAS3",quantity:385,value:18.38,amount:7076.3,balance:7076.3}]}));
+  const x=c.bancos[0].investimentos[0];assert.deepEqual([x.codigo,x.quantidade,x.unitario,x.bruto],["BBAS3",385,18.38,7076.3]);
 });
