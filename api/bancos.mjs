@@ -10,12 +10,13 @@ export const diaBR=v=>{const t=Date.parse(v||"");return Number.isNaN(t)?null:/^\
 const DIAS_LANC=60;
 function lancamento(x){
   const data=diaBR(x.date),valor=num(x.amount),tipo=x.type==="CREDIT"?"receita":x.type==="DEBIT"?"despesa":null;
-  if(!data||!valor||!tipo||x.status==="PENDING"||!x.id)return null;   // agendado ainda não aconteceu
+  if(!data||!valor||!tipo||!x.id)return null;
   const pessoa=(tipo==="despesa"?x.paymentData?.receiver?.name:x.paymentData?.payer?.name)||"";
   // CPF/CNPJ de quem recebeu às vezes vem no texto: fica de fora
   let desc=String(x.descriptionRaw||x.description||"").replace(/[\d*]{2,3}\.[\d*]{3}\.[\d*]{3}(\/\d{4})?-[\d*]{2}/g," ").replace(/\s+/g," ").trim();
   if(pessoa&&!desc.toLowerCase().includes(pessoa.toLowerCase()))desc=`${desc} - ${pessoa}`;
-  return{id:x.id,data,desc,valor:Math.abs(valor),tipo};
+  // pendente = o banco ainda processa, ou é agendado: a tela mostra, mas não importa
+  return{id:x.id,data,desc,valor:Math.abs(valor),tipo,...(x.status==="PENDING"?{pendente:true}:{})};
 }
 export async function responder({metodo,autorizacao,env,buscar=fetch,agora=Date.now()}){
   if(metodo!=="GET")return[405,{erro:"metodo"}];

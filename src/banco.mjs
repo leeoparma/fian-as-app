@@ -170,12 +170,16 @@ export function analisarBanco(bancos,ativos,{contas=[],fora=[],agora=Date.now()}
 // Lançamentos da conta corrente que faltam no app. null = não dá para saber.
 // `avisar` só quando o saldo NÃO bate: se bate, o que sobrou já foi acertado de outro jeito.
 // Nada antes do 1º lançamento da conta no app: o saldo inicial já contém esse passado.
-export function lancamentosDoBanco(bancos,conta,perfil){
+export function lancamentosDoBanco(bancos,conta,perfil,hoje=null){
   const cs=bancos.flatMap(b=>b.ok?b.contas:[]).filter(c=>c.tipo==="BANK"&&c.subtipo!=="SAVINGS_ACCOUNT"&&ehNum(c.saldo));
   if(!conta||cs.length!==1||!Array.isArray(cs[0].lancamentos))return null;
   const txs=perfil.transacoes||[],datas=txs.filter(t=>t.bancoId===conta.id&&data(t.data)).map(t=>t.data).sort(),fora=new Set(perfil.bancoLancFora||[]);
   if(!datas.length)return null;
-  const itens=itensDoBanco(cs[0].lancamentos).filter(i=>i.data>=datas[0]&&!fora.has(i.fitid)).sort((a,b)=>a.data<b.data?1:a.data>b.data?-1:0);
+  const todos=cs[0].lancamentos,prontos=todos.filter(l=>!l.pendente);
+  const itens=itensDoBanco(prontos).filter(i=>i.data>=datas[0]&&!fora.has(i.fitid)).sort((a,b)=>a.data<b.data?1:a.data>b.data?-1:0);
   const novos=conciliar(itens,txs,conta.id).filter(i=>i.nivel!=="certa"&&i.nivel!=="provavel"),saldoApp=saldoBanco(conta,txs),dif=c2(cs[0].saldo-saldoApp);
-  return{itens,novos,saldoBanco:cs[0].saldo,saldoApp,dif,avisar:novos.length>0&&dif!==0};
+  return{itens,novos,saldoBanco:cs[0].saldo,saldoApp,dif,avisar:novos.length>0&&dif!==0,
+    // para a tela explicar "está faltando o dia X": até onde o banco mandou e o que ele ainda processa
+    ultima:prontos.reduce((m,l)=>l.data>m?l.data:m,"")||null,atualizado:bancos.find(b=>b.contas.includes(cs[0]))?.atualizado||null,
+    processando:todos.filter(l=>l.pendente&&(!hoje||l.data<=hoje)).sort((a,b)=>a.data<b.data?1:-1)};
 }

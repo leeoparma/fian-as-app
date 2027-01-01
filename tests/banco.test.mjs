@@ -228,12 +228,12 @@ function falsoTx({paginas,quebra}){
     if(u.includes("/v2/transactions")){if(quebra)return R(500,{});const k=+(new URL(u).searchParams.get("after")||0);return R(200,{results:paginas[k],next:k+1<paginas.length?`?accountId=acc-1&after=${k+1}`:null});}
     return base(u,o);};f.log=log;return f;
 }
-test("api/bancos: lançamentos pelas páginas da v2, sem agendado, sem cartão e sem CPF", async()=>{
+test("api/bancos: lançamentos pelas páginas da v2, pendente marcado, sem cartão e sem CPF", async()=>{
   const t=(id,k)=>({id,date:"2026-12-29T15:00:00Z",amount:-50,type:"DEBIT",status:"POSTED",description:"Pix enviado",...k});
   const b=falsoTx({paginas:[[t("1",{paymentData:{receiver:{name:"Vinicius",documentNumber:{value:"999.888.777-66"}}}}),t("2",{status:"PENDING"}),t("3",{amount:0})],
     [t("4",{type:"CREDIT",amount:80,descriptionRaw:"PIX RECEBIDO 111.222.333-44 ***.222.333-** Ana",paymentData:{payer:{name:"Ana"}}}),t("5",{type:"OUTRO"}),t("6",{date:null})]]});
   const[s,c]=await responder({metodo:"GET",autorizacao:"Bearer t",env:ENV,buscar:b,agora:Date.parse("2027-01-01T00:00:00Z")});assert.equal(s,200);
-  assert.deepEqual(c.bancos[0].contas[0].lancamentos,[{id:"1",data:"2026-12-29",desc:"Pix enviado - Vinicius",valor:50,tipo:"despesa"},{id:"4",data:"2026-12-29",desc:"PIX RECEBIDO Ana",valor:80,tipo:"receita"}]);
+  assert.deepEqual(c.bancos[0].contas[0].lancamentos,[{id:"1",data:"2026-12-29",desc:"Pix enviado - Vinicius",valor:50,tipo:"despesa"},{id:"2",data:"2026-12-29",desc:"Pix enviado",valor:50,tipo:"despesa",pendente:true},{id:"4",data:"2026-12-29",desc:"PIX RECEBIDO Ana",valor:80,tipo:"receita"}]);
   assert.equal(c.bancos[0].contas[1].lancamentos,null);
   const us=b.log.filter(u=>u.includes("transactions"));assert.equal(us.length,2);assert.ok(us[0].includes("dateFrom=2026-11-02")&&!us.some(u=>u.includes("cartao")));
   assert.ok(!/999\.888|111\.222|222\.333/.test(JSON.stringify(c)));
@@ -273,4 +273,11 @@ test("lancamentosDoBanco: na dúvida devolve null", ()=>{
   assert.equal(lancamentosDoBanco(b([contaPl(1,l)]),c6,{transacoes:[]}),null);
   assert.equal(lancamentosDoBanco(b([contaPl(1,l)],{ok:false}),c6,p),null);
   assert.ok(lancamentosDoBanco(b([contaPl(1,l),contaPl(2,l,{subtipo:"SAVINGS_ACCOUNT"}),contaPl(3,l,{tipo:"CREDIT"})]),c6,p));
+});
+
+test("lancamentosDoBanco: pendente nunca é importado, mas aparece; diz até que dia o banco mandou", ()=>{
+  const l=[L("1","2026-12-28",9),{...L("2","2026-12-30",15),pendente:true},{...L("3","2027-01-10",99),pendente:true}],b=[bancoOk([],{contas:[contaPl(5,l)]})];
+  const r=lancamentosDoBanco(b,c6,{transacoes:[tApp("a","2026-12-01",100)]},"2027-01-01");
+  assert.deepEqual([r.novos.map(i=>i.fitid),r.itens.length,r.ultima,r.processando.map(x=>x.id),r.atualizado],[["pl_1"],1,"2026-12-28",["2"],"2026-12-31T06:52:00Z"]);
+  assert.equal(lancamentosDoBanco([bancoOk([],{contas:[contaPl(5,[])]})],c6,{transacoes:[tApp("a","2026-12-01",1)]}).ultima,null);
 });
