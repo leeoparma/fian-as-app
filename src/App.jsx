@@ -2742,7 +2742,7 @@ function ListaAjustes({plano,contas,currency,aoGravar,aoFeito,aoAdiar}){
   const [fora,setFora]=useState(()=>plano.filter(x=>x.parecido).map(x=>x.id)),[debitar,setDebitar]=useState(false),marcados=plano.filter(x=>!fora.includes(x.id)),f=v=>fmtM(v,currency);
   const debitaveis=[...new Set(marcados.filter(x=>x.tipo==="adicionar").map(x=>nomeC(x.contaId)).filter(Boolean))];
   const explica=x=>x.tipo==="tirar"?<>Tirar <b>{x.app.descricao}</b> ({f(x.app.valor)}): está repetido, é o mesmo dinheiro de “{x.fica.descricao}”. {x.app.aplicacaoTxId&&x.fica.aplicacaoTxId?"A saída da conta também estava repetida e sai junto.":"O saldo da conta não muda."}</>
-    :x.tipo==="adicionar"?<>Colocar <b>{nomeDoBanco(x.banco)}</b>: {f(x.banco.aplicado)} desde {dBRcurta(x.banco.inicio)}{varias&&nomeC(x.contaId)?`, em ${nomeC(x.contaId)}`:""}.{x.parecido&&<span style={{color:D.gold}}> Parece com “{x.parecido.descricao}”, que está em {nomeC(x.parecido.bancoId)||"outra conta"}. Se for o mesmo, não coloque: troque a conta dele no ✏️.</span>}</>
+    :x.tipo==="adicionar"?<>Colocar <b>{nomeDoBanco(x.banco)}</b>: {f(x.banco.aplicado)} desde {dBRcurta(x.banco.inicio)}{varias&&nomeC(x.contaId)?`, em ${nomeC(x.contaId)}`:""}.{x.parecido&&<span style={{color:D.gold}}> Parece com “{x.parecido.descricao}”, de {mostraBanco(x.parecido.data,currency)}{nomeC(x.parecido.bancoId)?`, que está em ${nomeC(x.parecido.bancoId)}`:""}. Se for o mesmo, não coloque: {x.parecido.bancoId&&x.parecido.bancoId!==x.contaId?"troque a conta dele":"deixe o nome dele igual ao do banco"} no ✏️.</span>}</>
     :<>Corrigir <b>{x.app.descricao}</b>: {x.difere.map(c=>`${c.campo} ${mostraBanco(c.app,currency)} → ${mostraBanco(c.banco,currency)}`).join("; ")}.</>;
   return <>
     {plano.map(x=><label key={x.id} style={{display:"flex",gap:8,alignItems:"flex-start",fontSize:13,color:D.text2,lineHeight:1.5,padding:"6px 0",cursor:"pointer"}}><input type="checkbox" checked={!fora.includes(x.id)} onChange={()=>setFora(l=>l.includes(x.id)?l.filter(y=>y!==x.id):[...l,x.id])} style={{width:16,height:16,flexShrink:0,marginTop:2}}/><span>{explica(x)}</span></label>)}
@@ -2838,7 +2838,7 @@ function ConectarBanco({banco,livres,jaTem,aoLigar,fechar}){
 // Um quadro por banco conectado: CDBs, conta corrente e o que mais veio.
 function ConexaoBanco({cx,cmp,varias,perfil,currency,banco,livres,aoLigar,aoDesligar,aoUsarSaldo}){
   const f=v=>fmtM(v,currency),p=pBanco,b=cx.banco,conta=cx.conta,caixa={marginTop:8,padding:"10px 12px",background:D.bg3,borderRadius:10},par={display:"flex",justifyContent:"space-between",gap:8,fontSize:13,color:D.text2};
-  const [trocar,setTrocar]=useState(false),correntes=b.contas.filter(c=>c.tipo==="BANK"&&c.saldo!=null),lanc=lancDe(cx,perfil),noApp=lanc?lanc.saldoApp:conta&&correntes.length===1?saldoBancoCalc(conta,perfil.transacoes):null,dif=lanc?lanc.dif:null;
+  const [trocar,setTrocar]=useState(false),correntes=b.contas.filter(c=>c.tipo==="BANK"&&c.saldo!=null),lanc=lancDe(cx,perfil),noApp=lanc?lanc.saldoApp:conta?saldoBancoCalc(conta,perfil.transacoes):null,dif=lanc?lanc.dif:null;
   const n=cmp.pares.length,somaApp=cmp.pares.reduce((t,x)=>t+x.app.valor,0),somaBanco=cmp.pares.reduce((t,x)=>t+(x.banco.bruto??x.banco.liquido),0);
   const zero=Math.abs(cmp.difPares)<0.005,normal=cmp.pares.every(x=>x.normal),soIPCA=!!cmp.dia&&!zero&&cmp.pares.every(x=>Math.abs(x.dif)<0.005||x.app.indice==="IPCA");
   const outros=b.investimentos.filter(x=>x.tipo&&x.tipo!=="FIXED_INCOME"),nome=conta?.nome||"Banco sem conta escolhida",quando=b.atualizado?new Date(b.atualizado).toLocaleString("pt-BR",{day:"2-digit",month:"2-digit",hour:"2-digit",minute:"2-digit"}):null;
@@ -2855,7 +2855,7 @@ function ConexaoBanco({cx,cmp,varias,perfil,currency,banco,livres,aoLigar,aoDesl
     {correntes.length>0&&<div style={caixa}>
       {correntes.map((c,i)=><div key={i} style={par}><span>Conta no banco{correntes.length>1?` · ${c.nome}`:""}</span><b style={{color:D.text}}>{f(c.saldo)}</b></div>)}
       {noApp!==null&&<div style={{...par,marginTop:4}}><span>{conta.nome} no app{lanc?.diaSaldo?`, em ${dBRcurta(lanc.diaSaldo)}`:""}</span><b style={{color:D.text}}>{f(noApp)}</b></div>}
-      {correntes.length>1&&<p style={p}>Este banco mandou {correntes.length} contas. O app ainda não sabe separar os lançamentos delas.</p>}
+      {correntes.length>1&&<p style={p}>Este banco mandou {correntes.length} contas. {lanc?"Aqui elas contam como uma só: o app soma os saldos e junta os lançamentos.":"O app soma os saldos."}</p>}
       {lanc?.nova&&<p style={p}>{lanc.novos.length?"Conta nova no app: trago os últimos 60 dias e calculo o saldo inicial para fechar com o banco.":"Conta nova no app, e o banco não tem lançamentos nos últimos 60 dias."}</p>}
       {lanc?.nova&&!lanc.novos.length&&dif!==0&&<div style={{marginTop:8}}><Btn sm onClick={()=>aoUsarSaldo(cx,lanc)}>Usar o saldo do banco</Btn></div>}
       {dif!==null&&!(lanc.nova&&dif!==0)&&<p style={{...p,color:Math.abs(dif)<0.005?D.green:D.gold}}>{Math.abs(dif)<0.005?"✓ Saldo igual.":`O banco tem ${f(Math.abs(dif))} a ${dif>0?"mais":"menos"}. `}</p>}

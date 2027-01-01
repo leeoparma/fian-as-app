@@ -39,7 +39,9 @@ export function campos(app,b){
   return out;
 }
 // "CDB Banco BV" nunca é um CDB do C6, mesmo com valor e data iguais. Só vale se os dois nomes dizem o banco.
-const nomeBanco=n=>/\bbanco\s+(\S+)/i.exec(n||"")?.[1].toLowerCase();
+// Marca e razão social do MESMO banco: a XP manda "BANCO VOTORANTIM", o cadastro diz "Banco BV" (caso real, 01/01/2027).
+const MARCAS={votorantim:"bv"};
+const nomeBanco=n=>{const x=/\bbanco\s+([^\s/.,-]+)/i.exec(n||"")?.[1].toLowerCase();return MARCAS[x]||x;};
 const outroBanco=(a,b)=>{const x=nomeBanco(a.descricao),y=nomeBanco(b.nome);return!!x&&!!y&&x!==y;};
 // As duas contas são conhecidas e diferentes: C6 e XP podem ter CDBs parecidos.
 const outraConta=(a,b)=>!!a.bancoId&&!!b.contaId&&a.bancoId!==b.contaId,mesmaConta=(a,b)=>!!b.contaId&&a.bancoId===b.contaId?1:0;
@@ -115,6 +117,7 @@ export function naDataDoBanco(cmp,valorEm,hoje,voltar=10){
 // ── Um botão só (01/01/2027) ─────────────────────────────────────────────────
 // O mesmo dinheiro com cadastro diferente: valor a até 1%, compra a até 31 dias, mesmo índice.
 const gemeo=(a,b)=>ehNum(a.aplicado)&&b.aplicado>0&&Math.abs(a.aplicado-b.aplicado)/b.aplicado<=0.01&&data(a.data)&&data(b.inicio)&&dias(a.data,b.inicio)<=31&&taxaApp(a).ind===taxaBanco(b)?.ind;
+const mesmaCompra=(a,b)=>ehNum(a.aplicado)&&b.aplicado>0&&Math.abs(a.aplicado-b.aplicado)/b.aplicado<=0.01&&data(a.data)&&data(b.inicio)&&dias(a.data,b.inicio)<=5;
 // O que falta para o app ficar igual ao banco. Banco respondeu pela metade → nada é sugerido.
 // Ativo que só está no app e não é repetido (outro banco, resgatado) nunca entra na lista.
 // Com mais de um banco: `contaDe(b)` = conta do app daquela conexão; `pula(b)` = conexão da qual nada se sugere.
@@ -127,8 +130,9 @@ export function planoBanco(cmp,{contaId=null,incompleto=false,fora=[],contaDe=()
     const a=cmp.soApp.find(x=>livre(x,b)&&!outroBanco(x,b)&&gemeo(x,b));
     if(a){usados.add(a.id);itens.push({...de(b),tipo:"corrigir",id:`c_${a.id}`,app:a,banco:b,difere:campos(a,b).filter(c=>c.app!==c.banco)});}
     else if(!fora.includes(b.id)){
-      // quase igual a um que está em OUTRA conta do app: pode ser o mesmo cadastrado na conta errada. A tela avisa e não marca.
-      const parecido=cmp.soApp.find(x=>!usados.has(x.id)&&!livre(x,b)&&!outroBanco(x,b)&&gemeo(x,b));
+      // Mesmo valor e quase a mesma data de um que está só no app: pode ser o mesmo, com nome de banco ou conta diferente.
+      // Não dá para conhecer toda marca de banco, então a tela avisa e deixa desmarcado: a dúvida nunca vira CDB em dobro.
+      const parecido=cmp.soApp.find(x=>!usados.has(x.id)&&((!livre(x,b)&&!outroBanco(x,b)&&gemeo(x,b))||mesmaCompra(x,b)));
       itens.push({...de(b),tipo:"adicionar",id:`a_${b.id}`,banco:b,...(parecido?{parecido}:{})});
     }
   }
@@ -196,7 +200,17 @@ export function ligarConexao(lista,id,bancoId){
   return l.some(c=>c.id===id)?l.map(c=>c.id===id?{...c,bancoId}:c):[...l,{id,bancoId}];
 }
 
-const contaCorrente=bancos=>{const cs=bancos.flatMap(b=>b.ok?b.contas:[]).filter(c=>c.tipo==="BANK"&&c.subtipo!=="SAVINGS_ACCOUNT"&&ehNum(c.saldo));return cs.length===1&&Array.isArray(cs[0].lancamentos)?cs[0]:null;};
+const atualizadoDe=bancos=>bancos.find(b=>b.ok&&b.contas.some(c=>c.tipo==="BANK"))?.atualizado;
+// Uma conexão pode mandar mais de uma conta corrente (XP real, 01/01/2027: R$ 0,00 e R$ 6,42). No app é uma conta só: soma os
+// saldos e junta os lançamentos. Dinheiro que só passou de uma para a outra sai da lista: não mudou o total.
+export function contaCorrente(bancos){
+  const cs=bancos.flatMap(b=>b.ok?b.contas:[]).filter(c=>c.tipo==="BANK"&&c.subtipo!=="SAVINGS_ACCOUNT"&&ehNum(c.saldo));
+  if(!cs.length||bancos.filter(b=>b.ok).length>1&&cs.length>1||!cs.every(c=>Array.isArray(c.lancamentos)))return null;
+  if(cs.length===1)return cs[0];
+  const l=cs.flatMap((c,k)=>c.lancamentos.map(x=>({...x,k}))),fora=new Set();
+  for(const a of l)if(a.tipo==="despesa"&&!a.pendente){const b=l.find(x=>!fora.has(x)&&x.k!==a.k&&!x.pendente&&x.tipo==="receita"&&cts(x.valor)===cts(a.valor)&&dias(x.data,a.data)<=1);if(b){fora.add(a);fora.add(b);}}
+  return{...cs[0],saldo:cs.reduce((t,c)=>t+cts(c.saldo),0)/100,lancamentos:l.filter(x=>!fora.has(x)).map(({k,...x})=>x),desde:cs.map(c=>c.desde||"").sort().pop()||undefined,somadas:cs.length};
+}
 const cts=v=>Math.round(v*100),sinal=t=>(t.tipo==="receita"?1:-1)*cts(t.valor),somaS=l=>l.reduce((a,t)=>a+sinal(t),0);
 const ultimaDe=l=>l.reduce((m,x)=>x.data>m?x.data:m,"")||null,doApp=(perfil,conta)=>(perfil.transacoes||[]).filter(t=>t.bancoId===conta.id&&data(t.data));
 const menosDias=(d,n)=>new Date(Date.UTC(+d.slice(0,4),d.slice(5,7)-1,+d.slice(8,10)-n)).toISOString().slice(0,10);
@@ -231,7 +245,7 @@ export function lancamentosDoBanco(bancos,conta,perfil,hoje=null){
   const itens=itensDoBanco(prontos).filter(i=>i.data>=ini&&!fora.has(i.fitid)).sort((a,b)=>a.data<b.data?1:a.data>b.data?-1:0);
   const r=conciliar(itens,perfil.transacoes||[],conta.id),tem=i=>i.nivel==="certa"||i.nivel==="provavel",novos=r.filter(i=>!tem(i));
   const livres=new Map(txs.map(t=>[t.id,t]));for(const i of r)if(tem(i))txsDoPar(i.match,livres).forEach(t=>livres.delete(t.id));
-  const atualizado=bancos.find(b=>b.contas.includes(c))?.atualizado||null,diaSaldo=ultima&&diaDoSaldo(cts(c.saldo),cts(saldoBanco(conta,txs)),[...livres.values()],ultima,atualizado);
+  const atualizado=atualizadoDe(bancos)||null,diaSaldo=ultima&&diaDoSaldo(cts(c.saldo),cts(saldoBanco(conta,txs)),[...livres.values()],ultima,atualizado);
   const depois=ultima?somaS([...livres.values()].filter(t=>t.data>diaSaldo)):0;
   const saldoApp=(cts(saldoBanco(conta,txs))-depois)/100,dif=cts(c.saldo)-cts(saldoApp);
   // o saldo inicial é calculado pelo app (conta nova), e nada do app ficou sem par: não há "lançado de outro jeito"
@@ -257,7 +271,7 @@ export function conferirConta(bancos,conta,perfil){
   // valor digitado com centavos diferentes, depois mesmo valor em outra data
   passo((b,t)=>dias(b.data,t.data)<=3&&dv(b,t)<=100&&dv(b,t)<=cts(b.valor)*0.1,(b,t)=>dv(b,t)*10+dias(b.data,t.data),(b,t)=>par(b,[t]));
   passo((b,t)=>dv(b,t)===0&&dias(b.data,t.data)<=31,(b,t)=>dias(b.data,t.data),(b,t)=>{livres.delete(t.id);outraData.push({banco:b,app:t});});
-  const L=[...livres.values()].sort((a,b)=>a.data<b.data?1:-1),antes=L.filter(t=>t.data<ini),diaSaldo=diaDoSaldo(cts(c.saldo),cts(saldoBanco(conta,txs)),L,ultima,bancos.find(b=>b.contas.includes(c))?.atualizado),depois=L.filter(t=>t.data>diaSaldo),adiantados=L.filter(t=>t.data>ultima&&t.data<=diaSaldo),soApp=L.filter(t=>t.data>=ini&&t.data<=ultima);
+  const L=[...livres.values()].sort((a,b)=>a.data<b.data?1:-1),antes=L.filter(t=>t.data<ini),diaSaldo=diaDoSaldo(cts(c.saldo),cts(saldoBanco(conta,txs)),L,ultima,atualizadoDe(bancos)),depois=L.filter(t=>t.data>diaSaldo),adiantados=L.filter(t=>t.data>ultima&&t.data<=diaSaldo),soApp=L.filter(t=>t.data>=ini&&t.data<=ultima);
   const soBanco=resto.sort((a,b)=>a.data<b.data?1:-1),saldoApp=cts(saldoBanco(conta,txs))-somaS(depois),dif=cts(c.saldo)-saldoApp;
   const delta=centavos.reduce((a,x)=>a+cts(x.delta),0);
   return{inicio:ini,ultima,diaSaldo,adiantados,saldoBanco:c.saldo,saldoApp:saldoApp/100,dif:dif/100,iguais,centavos,outraData,soBanco,soApp,depois,antes:antes.length,

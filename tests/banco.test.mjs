@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {fecharSaldo,recorte,codigoConexao,ligarConexao,compararRF,naDataDoBanco,campos,dadosDoBanco,correcaoDoBanco,nomeDoBanco,planoBanco,analisarBanco,montarAjustes,aplicarAjustes,lancamentosDoBanco,conferirConta,semelhanca,taxaBanco,taxaApp} from "../src/banco.mjs";
+import {contaCorrente,fecharSaldo,recorte,codigoConexao,ligarConexao,compararRF,naDataDoBanco,campos,dadosDoBanco,correcaoDoBanco,nomeDoBanco,planoBanco,analisarBanco,montarAjustes,aplicarAjustes,lancamentosDoBanco,conferirConta,semelhanca,taxaBanco,taxaApp} from "../src/banco.mjs";
 import {responder,diaBR} from "../api/bancos.mjs";
 import {categoriaInvestimento,categorizarItens,conciliar,aplicarImportacao} from "../src/extrato.mjs";
 import {saldoBanco,CAT_INTERNAS} from "../src/calc.mjs";
@@ -270,7 +270,8 @@ test("lancamentosDoBanco: na dúvida devolve null", ()=>{
   const p={transacoes:[tApp("a","2026-12-01",100)]},l=[L("1","2026-12-02",9)],b=(contas,k)=>[bancoOk([],{contas,...k})];
   assert.equal(lancamentosDoBanco(b([contaPl(1,l)]),null,p),null);
   assert.equal(lancamentosDoBanco(b([contaPl(1,null)]),c6,p),null);
-  assert.equal(lancamentosDoBanco(b([contaPl(1,l),contaPl(2,l)]),c6,p),null);
+  assert.equal(lancamentosDoBanco(b([contaPl(1,l),contaPl(2,null)]),c6,p),null); // uma das duas contas falhou
+  assert.equal(lancamentosDoBanco([...b([contaPl(1,l)]),...b([contaPl(2,l)])],c6,p),null); // dois bancos juntos nunca somam
   assert.equal(lancamentosDoBanco(b([contaPl(1,l)],{ok:false}),c6,p),null);
   assert.ok(lancamentosDoBanco(b([contaPl(1,l),contaPl(2,l,{subtipo:"SAVINGS_ACCOUNT"}),contaPl(3,l,{tipo:"CREDIT"})]),c6,p));
 });
@@ -472,4 +473,29 @@ test("transferência entre dois bancos conectados: não repete e não vira renda
   // 2) importou os dois lados sem ligar: cada conta certa, categoria interna nos dois
   p=base();for(const [b,id] of [[ca,"c6"],[cb,"bra"]]){r=lan(b,id,p);p=fecharSaldo(b,importa(p,id,categorizarItens(r.novos.map(i=>({...i,proprio:true})),{transacoes:[],catD:["Outros"],catR:["Outros"]})),id,r.inicio);}
   assert.deepEqual([salB(p,"c6"),salB(p),p.transacoes.length,p.transacoes.every(t=>CAT_INTERNAS.includes(t.categoria))],[900,100,2,true]);
+});
+
+// Caso real do Leo (01/01/2027): XP mandou "BANCO VOTORANTIM", o app tinha "CDB Banco BV". Ia entrar em dobro.
+test("BV e Votorantim são o mesmo banco: corrige o que já existe, não coloca outro", ()=>{
+  const v=()=>B("vt",1028.5,{nome:"CDB - BANCO VOTORANTIM S.A.",aplicado:1000,inicio:"2026-10-13",taxa:100.5,fixa:0,vencimento:"2027-10-13"});
+  for(const conta of [null,"xp"]){
+    const meu=invA("bv",{aplicado:1000,data:"2026-10-14",vencimento:"2027-10-12",descricao:"CDB Banco BV",bancoId:conta,pctIndice:110});
+    const a=ana([cx("i6",[B7457()]),cx("ix",[v()])],[novo(),meu],{vinculos:[{id:"ix",bancoId:"xp"}]});
+    assert.deepEqual(a.plano.map(x=>[x.tipo,x.app?.id,x.difere?.map(d=>d.campo)]),[["corrigir","bv",["taxa"]]],String(conta));
+  }
+  // cadastrado na conta errada: não corrige sozinho, mas avisa
+  const c=ana([cx("i6",[B7457()]),cx("ix",[v()])],[novo(),invA("bv",{aplicado:1000,data:"2026-10-14",descricao:"CDB Banco BV",bancoId:"c6",pctIndice:110})],{vinculos:[{id:"ix",bancoId:"xp"}]});
+  assert.deepEqual(c.plano.map(x=>[x.tipo,x.parecido?.id]),[["adicionar","bv"]]);
+});
+test("nome de banco desconhecido com o mesmo valor e data: avisa em vez de colocar direto", ()=>{
+  const b=B("q",1010,{nome:"CDB - BANCO RAZAO SOCIAL S.A.",aplicado:1000,inicio:"2026-10-13",taxa:120,fixa:0}),meu=k=>invA("m",{aplicado:1000,data:"2026-10-14",descricao:"CDB Banco Marca",...k}),f=i=>planoBanco(cmpDe([i],[b]),{contaId:"c6"}).map(x=>[x.tipo,x.parecido?.id]);
+  assert.deepEqual(f(meu()),[["adicionar","m"]]);assert.deepEqual(f(meu({data:"2026-10-25"})),[["adicionar",undefined]]);assert.deepEqual(f(meu({aplicado:1100})),[["adicionar",undefined]]);
+});
+test("duas contas na mesma conexão (XP): soma os saldos e tira o que só passou de uma para a outra", ()=>{
+  const dig=contaPl(0,[L("d1","2026-12-05",300,"receita","Pix"),L("d2","2026-12-05",300,"despesa","Para investimento"),L("d3","2026-12-28",4)]),inv=contaPl(6.42,[L("i1","2026-12-06",300,"receita","Da digital"),L("i2","2026-12-10",290,"despesa","Compra"),{...L("i3","2026-12-30",4,"receita"),pendente:true}]);
+  const c=contaCorrente([bancoOk([],{contas:[dig,inv]})]);
+  assert.deepEqual([c.saldo,c.somadas,c.lancamentos.map(x=>x.id).sort()],[6.42,2,["d3","i2","i3",...["d1"]].sort()]);
+  // duas saídas iguais e uma entrada só: a segunda saiu de verdade
+  const k=contaCorrente([bancoOk([],{contas:[contaPl(0,[L("s1","2026-12-05",50),L("s2","2026-12-05",50)]),contaPl(1,[L("e1","2026-12-05",50,"receita")])]})]);assert.deepEqual(k.lancamentos.map(x=>x.id),["s2"]);
+  const r=lancamentosDoBanco([bancoOk([],{contas:[dig,inv]})],bra(),{transacoes:[]},HJ);assert.deepEqual([r.nova,r.saldoBanco,r.novos.length,r.atualizado],[true,6.42,3,"2026-12-31T06:52:00Z"]);
 });
